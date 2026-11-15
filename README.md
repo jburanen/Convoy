@@ -117,13 +117,13 @@ These gates define the major version releases - the milestones may change in the
 🤞 If disk space check fails, parse for large folders, suggest things to clean  
 
 #### Manual Patching (CPUSE)
-⏫ During firewall discovery, collect all IPs from object topology and offer each as an option for the address, or manually entered  
+⏫ During firewall discovery, collect all IPs from object topology and offer each as an option for the address to use for patching actions, or manually entered  
 🤞 Add deployment agent upgrade option  
 🤞 Some kind of sledgehammer to swing to release config/job lock from management server and firewalls if a job gets stranded/stuck  
 ✨ Separate firewalls into two panels? Spark and non-Spark  
 🤞 Leverage the firewall family identifier built into Spark filenames to limit choices  
-🤞 Change "test creds" to "test connectivity" and also test ping, suggest to allow ping if it fails  
-✨ Make test connectivity/creds hidded after successful test  
+🤞 Change "test creds" to "test connectivity" and also test ping, suggest to allow ping if it fails for job status monitoring  
+✨ Make test connectivity/creds hidden after successful test  
 
 #### CDT Patching
 Plan to be developed for v2 release    
