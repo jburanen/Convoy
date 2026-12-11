@@ -113,7 +113,6 @@ These gates define the major version releases - the milestones may change in the
 
 #### Provisioning
 🤞 Generate password option on bootstrapping  
-🤞 Give option to enter at runtime a temporary (existing) user/pw to ssh and deploy the bootstrapping commands instead of pasting on each mgmt server  
 🤞 Env defined as MDS should only offer to connect to a Primary MDS (as opposed to SMS or S1C)  
 🤞 Separate AD group auth per environment?   
 
