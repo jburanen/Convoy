@@ -21,7 +21,8 @@ services:
     # exports, e.g. a bare `docker compose -f docker-compose.dev.yml up`.
     user: "${DEPLOY_UID:-1001}:${DEPLOY_GID:-1001}"
     ports:
-      - "8080:8080"
+      # Explicit IPv4 bind: all interfaces, no IPv6 listener.
+      - "0.0.0.0:8080:8080"
     env_file:
       # Runtime secrets/config, git-ignored, next to this compose file. Holds the
       # credential-store master key (CONVOY_MASTER_KEY) and — when the web UI's
