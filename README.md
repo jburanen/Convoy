@@ -108,10 +108,15 @@ These gates define the major version releases - the milestones may change in the
 ✨ Add logic to display a warning on mobile devices that the UI of this tool does not scale down well (by design) and you should use it on a larger display.   
 🤞 RADIUS auth option  
 🤞 Timed/scheduled install actions  
+✨ Standarize all user questions or confirmations to the modal UI and avoid using browser UI elements  
 🤞 Separate AD group auth per environment?  
+🤞 For major version upgrades, handle the gateway object version change via API  
 
 #### Provisioning
 🤞 Generate password option on bootstrapping  
+🤞 Give option to enter at runtime a temporary (existing) user/pw to ssh and deploy the bootstrapping commands instead of pasting on each mgmt server  
+🤞 Env defined as MDS should only offer to connect to a Primary MDS (as opposed to SMS or S1C)  
+🤞 Separate AD group auth per environment?   
 
 #### Packages
 🤞 If disk space check fails, parse for large folders, suggest things to clean  
@@ -124,9 +129,10 @@ These gates define the major version releases - the milestones may change in the
 🤞 Leverage the firewall family identifier built into Spark filenames to limit choices  
 🤞 Change "test creds" to "test connectivity" and also test ping, suggest to allow ping if it fails for job status monitoring  
 ✨ Make test connectivity/creds hidden after successful test  
+🤞 During or after the upgrade process (Spark and Force), update firewall object version using Mgmt API  
 
 #### CDT Patching
-Plan to be developed for v2 release    
+⏫ Plan to be developed for v2 release    
 
 #### Jobs
 🤞 Add syslog output  
