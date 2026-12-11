@@ -3,7 +3,8 @@
 # Files Claude Code should NOT read. Keeps customer credentials, real site
 # inventories, and captured runtime output out of the model's context so it
 # can never be echoed into a commit, PR, or shared artifact.
-# The .claude/ memory + settings are intentionally NOT ignored.
+# The .claude/ memory + settings are NOT ignored here (Claude needs them);
+# they are gitignored instead, so they stay local.
 # ==========================================================================
 
 # --- Secrets & credentials ------------------------------------------------
