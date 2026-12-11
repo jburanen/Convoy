@@ -22,7 +22,7 @@ from convoy.web.auth import AuthSettings
 from .fakes import DA_BUILD, SHOW_PACKAGES_ALL, FakeAuthenticator, FakeTransport, make_factory
 
 # Credential storage requires authentication, so web tests run with a fake LDAP
-# backend enabled and log in before exercising the API (see .claude/memory).
+# backend enabled and log in before exercising the API.
 TEST_USER = "operator"
 TEST_PASS = "correct horse battery"
 AUTH_SETTINGS = AuthSettings(
@@ -888,7 +888,7 @@ def test_credential_sets_roundtrip_never_echoes_secret(client: TestClient) -> No
 def test_missing_expert_password_fails_as_a_job_not_a_sync_422(client: TestClient) -> None:
     """Every credential set requires an expert-mode password now (every
     stored host is a management server or a firewall, either of which may
-    escalate to expert mode — see .claude/memory/gaia-shell-posture.md), not
+    escalate to expert mode), not
     just Spark's old opt-in require_expert flag. CredentialStore.put_set
     enforces it, so — same as any other put_set validation error (e.g. a
     missing SSH secret) — it surfaces as a failed job, not a synchronous

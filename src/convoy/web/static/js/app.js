@@ -2868,7 +2868,7 @@ function buildFirewallTagsLine(tags) {
 // has no CPUSE agent, so none of version/JHF/CPUSE-Agent/cluster-role apply
 // the way they do for a Gaia host; the summary is just the truncated `fw
 // ver` banner text SparkPatchingService.detect() cached (see spark-
-// patching's module docstring / .claude/memory/spark-firmware-patching.md).
+// patching's module docstring).
 // Tags (firewalls only) render regardless of whether the host has ever been
 // refreshed — unlike everything else here, they're plain operator metadata
 // with no CPUSE/SSH dependency, so there's no reason to hide them behind a
@@ -2954,8 +2954,7 @@ function renderStateRow(stateRow, data, isSpark) {
 // and `installed` lists — refreshed alongside the summary row, never the
 // full package catalog, since importing something not yet on the host is
 // Import's job (not exposed on this page; see the Provisioning tab's Edit
-// modal for credential assignment and .claude/memory/patching-web-design.md
-// for why Import isn't here). Grouped into optgroups so an operator can tell
+// modal for credential assignment). Grouped into optgroups so an operator can tell
 // at a glance which action a given identifier will trigger — selecting one
 // from "Installed" swaps the Install button for a red Uninstall button (see
 // syncActionButtons) rather than exposing separate pickers per action.
@@ -3319,7 +3318,7 @@ document.getElementById("bulk-import-cloud-btn").addEventListener("click", () =>
 
 // Mirrors packages.py's package_kind() — same three-line extension check,
 // kept in sync by hand (packages.py can't import this, and this can't
-// import Python; see .claude/memory/spark-firmware-patching.md). Drives the
+// import Python). Drives the
 // Firewalls-panel package/firewall mutual filtering below — the Management
 // Servers panel's equivalent selectors are untouched.
 function packageKind(filename) {
@@ -5537,8 +5536,8 @@ document.getElementById("credential-form").addEventListener("submit", async (ev)
         : "Enter an SSH password or a private key.");
       return;
     }
-    // Only what can log in over SSH needs somewhere to escalate to — see
-    // .claude/memory/gaia-shell-posture.md. An API-key-only set needs neither.
+    // Only what can log in over SSH needs somewhere to escalate to (expert
+    // mode). An API-key-only set needs neither.
     if ((password || key) && !expertInput.value) {
       toast("Enter an expert-mode password.");
       return;

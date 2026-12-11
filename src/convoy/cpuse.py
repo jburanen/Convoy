@@ -2,7 +2,7 @@
 
 Thin by design: it builds clish ``installer`` commands, runs them over a
 ``CommandRunner``, and parses results. It makes NO sequencing or safety decisions —
-those belong to the orchestrator. See .claude/memory/cdt-cpuse-domain.md.
+those belong to the orchestrator.
 
 Used primarily to patch **management servers** locally (management servers are not
 targeted by CDT). Per the official docs there is no expert-mode ``da_cli``

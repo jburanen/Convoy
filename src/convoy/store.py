@@ -4,8 +4,7 @@ Holds background-job state, credential *ciphertext*, and (later) package metadat
 Secrets are stored only as ciphertext — encryption lives in ``credentials.py`` and
 the master key never touches this module or the disk. Implemented on stdlib
 ``sqlite3`` (connection-per-call + WAL) to keep dependencies minimal; the schema is
-small enough that an ORM would be more code than the SQL. See
-.claude/memory/patching-web-design.md and security-hygiene.md.
+small enough that an ORM would be more code than the SQL.
 """
 
 from __future__ import annotations
@@ -580,7 +579,7 @@ _MIGRATIONS: tuple[str, ...] = (
     # v27: a third environment kind, orthogonal to is_mds — a management
     # server (or Multi-Domain deployment) reachable only via the Management
     # API, never SSH. See services/common.py's HostConnector.api_only for
-    # the enforcement and .claude/memory for the design writeup.
+    # the enforcement.
     """
     ALTER TABLE environments ADD COLUMN api_only INTEGER NOT NULL DEFAULT 0;
     """,

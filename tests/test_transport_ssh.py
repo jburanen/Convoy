@@ -79,8 +79,7 @@ def _patch_paramiko_connect(monkeypatch: pytest.MonkeyPatch) -> dict[str, object
 def test_connect_uses_username_override_when_given(monkeypatch: pytest.MonkeyPatch) -> None:
     # The override must win even when it differs from host.ssh_user — this is
     # the primitive the credential-set-username fix (services/common.py's
-    # default_client_factory) relies on. See
-    # .claude/memory/ssh-username-source-of-truth.md.
+    # default_client_factory) relies on.
     captured = _patch_paramiko_connect(monkeypatch)
     host = Host(name="fw", address="192.0.2.20", role=Role.FIREWALL, ssh_user="stale-admin")
     SSHClient(host, username="svc-patchmgr", password="pw").connect()

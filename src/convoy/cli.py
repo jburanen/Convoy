@@ -1,8 +1,7 @@
 """Command-line interface (Typer).
 
 Verbs map to orchestration actions. Mutating verbs are dry-run by default; real
-execution requires an explicit ``--execute``. See
-.claude/memory/safety-constraints.md.
+execution requires an explicit ``--execute``.
 """
 
 from __future__ import annotations

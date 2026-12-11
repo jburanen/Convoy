@@ -1,7 +1,7 @@
 """Inventory models: the estate of management servers, firewalls, and clusters.
 
 Real inventory files name production infrastructure and are git-ignored; only
-``*.example.yaml`` templates are tracked. See .claude/memory/security-hygiene.md.
+``*.example.yaml`` templates are tracked.
 """
 
 from __future__ import annotations
@@ -182,7 +182,7 @@ class Cluster(BaseModel):
     name: str
     members: list[str] = Field(min_length=1)  # Host.name references, in patch order
     # Patch order is standby-first; the orchestrator confirms live roles at runtime
-    # rather than trusting this list blindly. See .claude/memory/safety-constraints.md.
+    # rather than trusting this list blindly.
 
 
 class Site(BaseModel):

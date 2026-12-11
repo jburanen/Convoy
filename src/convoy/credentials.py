@@ -1,6 +1,6 @@
 """Encrypted-at-rest credential store.
 
-Gaia auth is mixed (see .claude/memory/patching-web-design.md): an SSH private key
+Gaia auth is mixed: an SSH private key
 for transport plus admin/expert passwords for privileged CPUSE steps — so a host
 may hold several credentials, one per kind.
 
@@ -173,8 +173,8 @@ class CredentialStore:
         So: a set needs an SSH secret or an API key. Whichever SSH secret it
         carries must be one, not both, and any set carrying one also needs an
         expert-mode password — every stored host is a management server or a
-        firewall, either of which may need to escalate (see
-        .claude/memory/gaia-shell-posture.md) — and an ``ssh_username``, since
+        firewall, either of which may need to escalate to expert
+        mode — and an ``ssh_username``, since
         that is the account it logs in as. A set that is only an API key needs
         none of the three, which is what keeps an API-only environment's
         management sets valid while its firewall sets (still SSH) are held to
@@ -214,7 +214,7 @@ class CredentialStore:
         if has_ssh_secret and expert_password_ct is None:
             # Every stored host is a management server or a firewall (see
             # inventory.py's Role enum) — under the clish-login-plus-on-demand-
-            # expert posture (.claude/memory/gaia-shell-posture.md), any of them
+            # expert posture, any of them
             # may need to escalate to expert mode. Required flat across every set
             # that can log in over SSH at all, not conditionally per host/role:
             # simpler, and there is no other kind of host to exempt.
@@ -226,7 +226,7 @@ class CredentialStore:
             # ``Host.ssh_user`` — a field the UI hides and stops maintaining the
             # moment credential storage is enabled, so it holds whatever stale
             # value happened to be there. That is the same drift
-            # .claude/memory/ssh-username-source-of-truth.md was written about,
+            # the credential-set username fix was written about,
             # through the hole that fix left open: it made the set authoritative
             # but left the set free to say nothing. Operator-specified
             # 2026-08-27 after a Spark firewall kept logging in as `admin`

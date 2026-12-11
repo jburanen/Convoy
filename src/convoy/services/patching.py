@@ -65,8 +65,7 @@ already succeeded.
 Each mutating operation runs as a background job (a web click enqueues and
 returns). Blocking SSH work runs in a worker thread via ``asyncio.to_thread``.
 Install may reboot the host, so it additionally requires an explicit operator
-confirmation flag — full HA-peer gating arrives with checks.py. See
-.claude/memory/patching-web-design.md and safety-constraints.md.
+confirmation flag — full HA-peer gating arrives with checks.py.
 """
 
 from __future__ import annotations

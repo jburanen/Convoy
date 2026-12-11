@@ -4,8 +4,7 @@ Gaia-specific escalation logic layered on top of it. Both are exercised
 against a minimal duck-typed fake channel (recv_ready/recv/send/close) —
 not a real pty — so these confirm the *logic* (polling, pattern matching,
 error paths) is correct; they cannot confirm the actual prompt text matches
-real Spark hardware, which is unvalidated (see
-.claude/memory/spark-firmware-patching.md)."""
+real Spark hardware, which is unvalidated."""
 
 from __future__ import annotations
 

@@ -2,8 +2,7 @@
 
 Every deployment must be reconstructable after the fact. This module configures
 structlog and provides a run recorder. Output goes to git-ignored ``reports/`` and
-``logs/`` — it may contain live infrastructure detail. See
-.claude/memory/security-hygiene.md.
+``logs/`` — it may contain live infrastructure detail.
 """
 
 from __future__ import annotations

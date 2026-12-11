@@ -4,7 +4,6 @@ JHF/upgrade packages are GB-scale, so uploads stream to disk while hashing —
 never buffered in memory. Files live in a git-ignored directory on the data
 volume; metadata (SHA-1/SHA-256/size) lives in the Store so the operator can
 compare checksums against Check Point's published values before distributing.
-See .claude/memory/patching-web-design.md.
 """
 
 from __future__ import annotations

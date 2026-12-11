@@ -5,7 +5,7 @@ Used for management-plane facts the orchestrator needs around a deployment — t
 its first real consumer is estate **discovery** (``show-gateways-and-servers``);
 firewall policy status etc. remain TODOs below.
 
-Kept deliberately thin per .claude/memory/architecture.md: it logs in, POSTs a
+Kept deliberately thin: it logs in, POSTs a
 command, returns parsed JSON, logs out. All mapping/decision logic lives in the
 service layer (services/discovery.py), never here.
 
@@ -168,7 +168,7 @@ class ManagementAPIClient:
     def login(self) -> None:
         if not self._verify_tls:
             # Warning, not debug: this is a standing security posture the
-            # operator has accepted (see .claude/memory/security-review-2026-08.md),
+            # operator has accepted (self-signed management certs),
             # and a posture nobody can see is one nobody can reconsider.
             logger.warning(
                 "mgmt-api: TLS verification disabled — API key and admin password "

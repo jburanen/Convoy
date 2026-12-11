@@ -1,7 +1,7 @@
 """FastAPI application — JSON API + static, hand-editable UI.
 
 The UI is plain HTML/CSS/JS served from ``web/static/`` (no build step, no
-templating — see .claude/memory/patching-web-design.md). Routes here stay thin:
+templating). Routes here stay thin:
 business logic lives in ``services/``.
 
 Run: ``uvicorn convoy.web.app:app --host 0.0.0.0 --port 8080``, or
@@ -207,8 +207,8 @@ class CredentialSetIn(BaseModel):
     """Create/replace a named login set. A set needs an SSH secret or an API
     key; a set carrying an SSH secret needs exactly one (password or private
     key) plus an expert-mode password, since every stored host is a management
-    server or a firewall and either may need to escalate (see
-    .claude/memory/gaia-shell-posture.md). All enforced in
+    server or a firewall and either may need to escalate to expert
+    mode. All enforced in
     ``CredentialStore.put_set``, which keys the rules off what the set carries
     rather than off the environment's access mode.
 
@@ -579,7 +579,7 @@ def create_app(
 
         # Independent management environments — DB-backed and UI-editable. Seeded
         # once from config/inventory files, then the DB is authoritative (see
-        # services/environments.py and .claude/memory/patching-web-design.md).
+        # services/environments.py).
         registry = EnvironmentRegistry()
         env_manager = EnvironmentManager(
             store, registry, credentials, client_factory, auth_enabled=auth is not None

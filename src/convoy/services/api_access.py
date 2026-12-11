@@ -24,8 +24,7 @@ operator click needed. ``submit_repair()`` mutates a production server's API
 settings and forces a brief restart, so it stays confirm-gated (preview then
 Run, same pattern as ``PrimaryConnectService``) and runs as its own
 ``JobRunner`` job (``prov.repair_api_access``, audited via ``ctx.log``) —
-deliberately not folded into ``PrimaryConnectService``'s own mgmt_cli session
-(see .claude/memory/api-access-repair-flow.md for why)."""
+deliberately not folded into ``PrimaryConnectService``'s own mgmt_cli session."""
 
 from __future__ import annotations
 

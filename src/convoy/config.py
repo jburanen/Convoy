@@ -2,8 +2,7 @@
 
 Secrets (SSH passwords, API keys) are NEVER stored here or in tracked files — they
 are resolved at runtime from the environment or an external secrets store. This
-module only carries non-sensitive defaults and paths. See
-.claude/memory/security-hygiene.md.
+module only carries non-sensitive defaults and paths.
 """
 
 from __future__ import annotations

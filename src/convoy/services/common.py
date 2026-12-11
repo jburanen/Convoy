@@ -33,9 +33,8 @@ _FW_ROLES = FIREWALL_ROLES
 # directly (management server or firewall) — CDT-only firewall fleets aren't
 # stored here at all, so this gate never needs to exclude them separately.
 # Spark firewalls (Gaia Embedded) are patchable directly too (operator-
-# directed, 2026-08-18) — previously excluded here, see git history/
-# .claude/memory/patching-web-design.md for the prior "not wired in yet"
-# state and what changed.
+# directed, 2026-08-18) — previously excluded here, see git history
+# for the prior "not wired in yet" state and what changed.
 _PATCHABLE_FW_ROLES = _FW_ROLES
 _PATCHABLE_ROLES = _MGMT_ROLES + _PATCHABLE_FW_ROLES
 
@@ -76,7 +75,7 @@ def default_client_factory(host: Host, creds: dict[CredentialKind, Credential]) 
     # ssh_username, or an inline per-job credential's username — is the
     # single source of truth for SSH login once one is assigned; host.ssh_user
     # is only a fallback (storage-disabled hosts, or a credential with no
-    # username attached). See .claude/memory/ssh-username-source-of-truth.md —
+    # username attached) —
     # this used to always use host.ssh_user, which could silently diverge
     # from whichever credential set was actually assigned.
     cred = password or key

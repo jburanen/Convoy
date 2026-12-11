@@ -7,7 +7,7 @@ Hotfix Accumulator Take 24" instead of the filename (operator-confirmed,
 2026-07-22). ``hf.config``, buried a few tar/tgz layers inside the package
 archive, carries the same version + Take-number facts CPUSE's own text
 encodes, so ``services/patching.py`` can match on those instead of guessing
-at CPUSE's exact wording. See .claude/memory/cdt-cpuse-domain.md.
+at CPUSE's exact wording.
 
 Example ``hf.config`` (leading line is a byte count, not a field):
     2474

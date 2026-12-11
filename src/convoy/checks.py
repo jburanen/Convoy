@@ -2,7 +2,6 @@
 
 The orchestrator calls these to decide whether a step may proceed (pre) and whether
 a batch succeeded (post). Checks **fail closed**: an inconclusive result is a failure.
-See .claude/memory/safety-constraints.md.
 """
 
 from __future__ import annotations

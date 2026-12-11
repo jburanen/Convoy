@@ -2,7 +2,6 @@
 #
 # Copy to `inventory.yaml` (git-ignored) and fill with real values. Never commit a
 # real inventory: it names production management servers and firewalls.
-# See .claude/memory/security-hygiene.md.
 #
 # Credentials are NOT stored here — add per-host SSH credentials in the web UI;
 # they are encrypted at rest in the credential store.

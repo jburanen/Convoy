@@ -1,6 +1,6 @@
 """CDT service (the firewall-fleet subsystem), driven from a management server.
 
-Operator flow the web UI exposes (see .claude/memory/cdt-cpuse-domain.md):
+Operator flow the web UI exposes:
 
 1. **stage**      — upload the package to the mgmt server + write the CDT config
                     XML (WHAT to deploy)

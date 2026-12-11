@@ -110,8 +110,7 @@ def test_ssh_secret_required(creds: CredentialStore) -> None:
 
 def test_expert_password_required(creds: CredentialStore) -> None:
     # Every stored host is a management server or a firewall, either of which
-    # may need to escalate to expert mode — see
-    # .claude/memory/gaia-shell-posture.md.
+    # may need to escalate to expert mode.
     with pytest.raises(CredentialError, match="expert-mode password"):
         creds.put_set("default", "noexpert", ssh_username="admin", ssh_password="pw")
 

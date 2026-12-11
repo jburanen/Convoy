@@ -31,8 +31,7 @@ This tool does not CURRENTLY support but may one day support:
 
 ## What it does
 
-Two patching subsystems over one shared core (see
-[.claude/memory/patching-web-design.md](.claude/memory/patching-web-design.md)):
+Two patching subsystems over one shared core:
 
 - **Direct Individual Patching — CPUSE.** CDT does *not* patch management servers (beginning in R82.10 this gap begins to close), so the tool does it directly: upload a package, `installer import local`, then `installer verify` / `installer install`. Live `show installer package` live status is shown in the job log; install is verified after reboot.  
 

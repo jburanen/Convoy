@@ -361,7 +361,7 @@ def test_import_job_matches_the_real_device_display_name_type_output(
         "Check_Point_R82_10_jumbo_hf_main_Bundle_T36_FULL.tgz            Hotfix\n"
     )
     # Uploaded as ".tar" — CPUSE lists it as ".tgz". The stem-substring match
-    # (unrelated to this bug) already tolerates that; see .claude/memory.
+    # (unrelated to this bug) already tolerates that.
     package_name = "Check_Point_R82_10_jumbo_hf_main_Bundle_T36_FULL.tar"
     package_content = b"not a real archive, hf.config isn't needed for this test"
     package_sha1 = hashlib.sha1(package_content).hexdigest()

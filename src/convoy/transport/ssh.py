@@ -4,14 +4,14 @@ Baseline transport for every operation. Kept deliberately small: connect, run a
 command, return (rc, stdout, stderr), upload a file. No orchestration logic lives
 here.
 
-Auth is mixed (see .claude/memory/patching-web-design.md): an SSH private key
+Auth is mixed: an SSH private key
 where installed, admin password otherwise — both may be supplied and Paramiko
 tries the key first. Key material comes from the encrypted credential store as a
 *string*, never from a file inside the repo.
 
 Also home to InteractiveShell/GaiaExpertSession: a pty-backed session for
-scripted `expert`-mode escalation, which exec_command() can't do (see
-.claude/memory/spark-firmware-patching.md). Still transport, not orchestration
+scripted `expert`-mode escalation, which exec_command() can't do.
+Still transport, not orchestration
 — they send bytes and wait for prompts, nothing more.
 """
 
@@ -68,7 +68,7 @@ class GaiaShell(StrEnum):
     command must be sent. Historically a static per-host setting this tool
     chose at provisioning time; now detected live per connection (see
     ``GaiaSession`` below) since the tool no longer assumes every account is
-    bash-default — see .claude/memory/gaia-shell-posture.md."""
+    bash-default."""
 
     EXPERT = "expert"  # login shell is bash -> wrap as: clish -c "<cmd>"
     CLISH = "clish"  # login shell is clish -> send the command bare
@@ -397,8 +397,7 @@ class SSHClient:
         enabled" in its own banner, no mention of SFTP), and a real-hardware
         transfer confirmed SFTP does not work there (`put()` failed with
         "Channel closed"). Gaia (Force) and the CPUSE-local management-server
-        path keep using ``put()`` — SFTP is confirmed working there. See
-        .claude/memory/spark-firmware-patching.md."""
+        path keep using ``put()`` — SFTP is confirmed working there."""
         client = self._require_connected()
         local_size = os.path.getsize(local_path)
         filename = posixpath.basename(remote_path) or os.path.basename(local_path)
@@ -616,8 +615,8 @@ class GaiaExpertSession:
     This is the ONLY place that encodes Gaia's actual prompt text, and the
     regexes below have proven to be **device-dependent**: one live Spark
     matched all three cleanly (2026-08-19), while an SG1800 never returns a
-    login prompt from ``exit`` at all (2026-08-27). See
-    .claude/memory/spark-firmware-patching.md. Isolating them here means a
+    login prompt from ``exit`` at all (2026-08-27).
+    Isolating them here means a
     wrong guess is a contained fix, not a change to any job's sequencing or
     logging — and it is why both ``enter_expert`` and ``exit_expert`` treat
     an unrecognised or absent prompt as "carry on" rather than as failure.
@@ -712,7 +711,7 @@ class GaiaExpertSession:
         raise ExpertModeError(
             f"expert-mode escalation failed ({detail}) — check the credential set's "
             "expert password; prompt matching is unvalidated against real Spark "
-            "hardware, see .claude/memory/spark-firmware-patching.md"
+            "hardware"
         )
 
     def run_expert(self, command: str, *, timeout: float = 60.0) -> str:
@@ -850,8 +849,7 @@ class GaiaSession:
     default) for accounts provisioned this way, or directly in bash/expert
     for accounts an operator supplies that already have that shell (older
     provisioning, or a pre-existing admin account) — detected live per
-    connection, not configured per host. See
-    .claude/memory/gaia-shell-posture.md.
+    connection, not configured per host.
 
     - ``run()`` is for **clish-native** commands. The caller (``cpuse.py``)
       already formats the wire string for ``self.shell`` (bare, or wrapped
@@ -874,8 +872,7 @@ class GaiaSession:
     Unvalidated against real full-Gaia hardware this session (no gear
     available) — the shell-detection probe, ``run_expert_command``'s ``$?``
     marker, and the transfer shell-toggle maneuver are all new, first-guess
-    assumptions. See .claude/memory/gaia-shell-posture.md for what to check
-    first if this misbehaves.
+    assumptions — check those first if this misbehaves.
     """
 
     _PROBE_TOKEN = "CHKP_ORCH_SHELL_PROBE_OK"

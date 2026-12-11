@@ -4,7 +4,7 @@ The Jobs tab (and its DB table) are meant for recent operational history, not
 an indefinite audit log — so jobs past a retention window are moved out of the
 DB into a bounded flat file on disk instead of being kept (or silently
 dropped) forever. Not surfaced in the web UI beyond a note of where to find
-it; see .claude/memory/patching-web-design.md.
+it.
 """
 
 from __future__ import annotations

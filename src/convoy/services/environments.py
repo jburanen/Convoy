@@ -1,7 +1,7 @@
 """Environment manager — DB-backed, UI-editable management environments.
 
 Environments and their management-server inventories live in the database so the
-web UI can add/edit them at runtime (see .claude/memory/patching-web-design.md).
+web UI can add/edit them at runtime.
 On first startup they are **seeded once** from config.yaml + inventory files;
 after that the database is authoritative and the config files are ignored.
 

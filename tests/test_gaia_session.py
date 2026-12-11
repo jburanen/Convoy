@@ -4,8 +4,7 @@ out for a scripted fake (FakeSSHClient) via monkeypatching the module-level
 name GaiaSession._new_client() constructs — these confirm the *logic* (shell
 detection, lazy elevation, the file-transfer shell-toggle maneuver) is
 correct; they cannot confirm the shell-detection probe or the `set user`
-commands work against real Gaia, which is unvalidated — see
-.claude/memory/gaia-shell-posture.md."""
+commands work against real Gaia, which is unvalidated."""
 
 from __future__ import annotations
 

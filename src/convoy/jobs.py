@@ -4,8 +4,7 @@ A web click (or CLI call) *enqueues* a job and returns immediately; this runner
 executes registered handlers with bounded concurrency and streams progress events
 to the store, where the UI polls/SSEs them. Jobs survive restarts: anything still
 RUNNING at startup is marked INTERRUPTED (never auto-resumed — the operator must
-re-check host state first; installs may have half-happened). See
-.claude/memory/patching-web-design.md.
+re-check host state first; installs may have half-happened).
 
 Handlers are ``async``; blocking transport work (paramiko, scp) belongs in
 ``asyncio.to_thread`` inside the handler. Cancellation is cooperative: handlers

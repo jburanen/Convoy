@@ -19,10 +19,10 @@ mutates a production firewall's local admin account, so it stays confirm-
 gated and runs as its own ``JobRunner`` job for Jobs-tab audit history.
 
 ``run-script``/``show-task``'s exact response shape was NOT trusted from the
-docs MCP (this repo has been burned twice before on fabricated field names,
-see .claude/memory/api-access-repair-flow.md) — it was verified against live
-gear 2026-08-18 before this was written: a single-target task's ``show-task``
-response carries a ``task-details`` list (one entry per target), each with
+docs MCP (this repo has been burned twice before on fabricated field names) —
+it was verified against live gear 2026-08-18 before this was written: a
+single-target task's ``show-task`` response carries a ``task-details`` list
+(one entry per target), each with
 ``statusCode`` ("succeeded" on success), ``responseError`` (empty string on
 success), and ``responseMessage`` (the script's stdout, **base64-encoded**).
 

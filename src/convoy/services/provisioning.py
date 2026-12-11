@@ -5,7 +5,7 @@ server. The account keeps Gaia's own default login shell — clish — rather
 than being switched to ``/bin/bash``: SSH lands the tool in clish, and it
 escalates to ``expert`` only for the specific commands that actually need it
 (CDT, disk checks, sha1 verification, ...), never standing root/bash access
-on connect. See .claude/memory/gaia-shell-posture.md.
+on connect.
 
 Gaia's SFTP/SCP subsystem needs a genuinely bash-shell session, which a
 clish login can't serve — package transfer handles this itself by
@@ -72,8 +72,8 @@ def render_gaia_user_commands(
     Leaves the shell at Gaia's own default — clish (``/etc/cli.sh``) — rather
     than setting ``/bin/bash``: the tool elevates to ``expert`` itself,
     on demand, and only ever touches bash directly for file transfer (which
-    briefly toggles the shell itself and restores it — see
-    .claude/memory/gaia-shell-posture.md). Rounds=5000 keeps the classic
+    briefly toggles the shell itself and restores it).
+    Rounds=5000 keeps the classic
     ``$6$salt$hash`` format (no ``rounds=`` directive) for maximum Gaia
     compatibility.
 

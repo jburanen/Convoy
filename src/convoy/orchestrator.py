@@ -2,8 +2,7 @@
 
 Turns an inventory + a requested package into a **run plan** of ordered steps, then
 executes them with health gating, cluster-aware ordering, and bounded blast radius.
-The CDT/CPUSE wrappers stay dumb; the judgment is here. See
-.claude/memory/architecture.md and .claude/memory/safety-constraints.md.
+The CDT/CPUSE wrappers stay dumb; the judgment is here.
 """
 
 from __future__ import annotations

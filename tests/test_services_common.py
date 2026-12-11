@@ -1,8 +1,7 @@
 """Tests for services/common.py's default_client_factory — specifically the
 SSH username resolution fix: the assigned credential's own username (from a
 stored credential set's ssh_username, or an inline per-job credential) must
-win over the Host's own (possibly stale/diverged) ssh_user field. See
-.claude/memory/ssh-username-source-of-truth.md for the bug this closes.
+win over the Host's own (possibly stale/diverged) ssh_user field.
 """
 
 from __future__ import annotations

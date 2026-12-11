@@ -7,7 +7,7 @@ CSV *is* the blast-radius/sequencing control. Long runs go under ``nohup`` so an
 SSH drop doesn't kill a fleet deployment; progress is read from
 ``$CDTDIR/CDT_status(_brief).txt``. This wrapper builds inputs, issues commands
 over a ``CommandRunner``, and parses outputs. Sequencing and safety decisions
-live in the orchestrator/services. See .claude/memory/cdt-cpuse-domain.md.
+live in the orchestrator/services.
 """
 
 from __future__ import annotations

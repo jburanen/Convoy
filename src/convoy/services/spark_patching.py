@@ -7,10 +7,9 @@ specified, 2026-08-19): enable ``bashUser``, transfer a ``.img`` file to
 ``/storage``, disable ``bashUser`` again — that's the whole transfer job,
 see JOB_TRANSFER below — then, as its own separately-triggered install job
 (JOB_INSTALL), run ``upgrade_revert_image.sh ... upgrade safe``, which
-reboots the device on its own a minute or two later. See
-.claude/memory/spark-firmware-patching.md for
-the assumptions here that shipped **unvalidated against real Spark
-hardware** and how they've resolved since: the file transfer originally
+reboots the device on its own a minute or two later. Note the
+assumptions here that shipped **unvalidated against real Spark hardware**
+and how they've resolved since: the file transfer originally
 reused ``Transport.put()`` (Paramiko's SFTP subsystem, same as the Gaia CPUSE
 path) but a real-hardware run confirmed Spark's SSH server doesn't speak SFTP
 in either ``bashUser`` state — it failed with "Channel closed" — so the
@@ -30,7 +29,7 @@ Three job kinds:
   transfer/install below.
 - **transfer** — SCP the ``.img`` to ``/storage`` and nothing else (operator-
   directed, 2026-08-19, after "Upload and import" was found to also fire the
-  upgrade command — see .claude/memory/spark-firmware-patching.md). No
+  upgrade command). No
   confirmation gate: it doesn't reboot anything, mirroring CPUSE's plain
   ``/import``. Once it succeeds, the package filename is recorded into the
   same ``ServerStateRow.installable`` cache CPUSE hosts use, so the
@@ -141,7 +140,7 @@ _STORAGE_SPACE_MULTIPLIER = 1.1
 # just on failure; the device rebooting is a separate, later event this SSH
 # session won't see. A dropped connection mid-response is still handled
 # below as a plausible (if less likely, given the above) outcome, not
-# assumed away. See .claude/memory/spark-firmware-patching.md.
+# assumed away.
 _UPGRADE_TIMEOUT = 600.0
 
 # Operator-specified 2026-08-20: once the script returns control (the Expert
@@ -172,7 +171,7 @@ _RECONNECT_POLL_INTERVAL = 10.0
 # only checks the *following* `mount` command's exit status, not mke2fs's,
 # so this failure doesn't necessarily abort the script — it can silently
 # extract the new rootfs onto a partition that was never reformatted. Real-
-# hardware-confirmed 2026-08-19, see .claude/memory/spark-firmware-patching.md.
+# hardware-confirmed 2026-08-19.
 _STALE_MOUNT_MARKER = "is mounted; will not make a filesystem here"
 
 # `fw ver`'s banner opens with "This is Check Point's " before the actual

@@ -31,8 +31,8 @@ This layer only *maps* discovered objects to roles and marks what is already in 
 inventory; it never writes. The web layer presents the result in an editable review
 table and the operator confirms before anything is imported (reusing the normal
 add-server path). Detection is best-effort — especially primary-vs-secondary — so
-ambiguous rows are flagged ``needs_review`` for the operator to correct. See
-.claude/memory/architecture.md (thin wrappers, decisions in services).
+ambiguous rows are flagged ``needs_review`` for the operator to correct.
+Thin wrappers, decisions in services.
 
 Firewall discovery (``discover_firewalls``) never takes a source-server argument —
 an environment has exactly one primary (SMS or MDS), so ``HostConnector.primary_mgmt_host``
@@ -365,8 +365,8 @@ class DiscoveryService:
             client.close()
         if out.exit_status != 0:
             # Surface the real exit status + stderr instead of a generic message —
-            # this exact command has been wrong twice already (see
-            # .claude/memory/mds-discovery-command.md); guessing a third fix
+            # this exact command has been wrong twice already;
+            # guessing a third fix
             # without seeing the actual failure isn't worth shipping again.
             stderr = out.stderr.strip() or "(no stderr)"
             result.warnings.append(
