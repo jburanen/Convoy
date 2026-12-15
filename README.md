@@ -46,6 +46,7 @@ Supporting features, all in the UI:
 - **Authentication and TLS.** On by default: a local admin/admin login (change the password from the Web UI), or LDAP/Active Directory when configured (LDAP always takes priority). See `.env.example` to configure LDAP or disable auth altogether or to configure optional TLS encryption.
 - **Encrypted credential store.** Optional credential store, encrypted at rest with argon2id; the master key is supplied at startup and never persisted. Storing credentials for *any* environment additionally requires authentication to be configured (basic auth or LDAP).
 - **Package store.** Upload CPUSE and Spark packages to a staging repo; upload once, distribute to many.
+- **Deployment Agent upgrade.** Upgrade the CPUSE Deployment Agent on selected Gaia hosts from a stored `DeploymentAgent_*.tgz`. Downgrades are refused and the new build is confirmed; Spark is not applicable.
 - **Background jobs.** Every import/install/CDT action runs as a persisted job with a live progress log, cancellation, and restart recovery.
 
 ## 🚀 Run it (Docker Compose)
@@ -148,7 +149,6 @@ These gates define the major version releases - the milestones may change in the
 
 #### Manual Patching (CPUSE)
 ⏫ During firewall discovery, collect all IPs from object topology and offer each as an option for the address to use for patching actions, or manually entered  
-🤞 Add deployment agent upgrade option  
 🤞 Some kind of sledgehammer to swing to release config/job lock from management server and firewalls if a job gets stranded/stuck  
 ✨ Separate firewalls into two panels? Spark and non-Spark  
 🤞 Leverage the firewall family identifier built into Spark filenames to limit choices  
