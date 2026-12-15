@@ -2113,3 +2113,15 @@ def test_agent_upgrade_rejects_a_non_agent_package(client: TestClient) -> None:
     )
     assert 400 <= resp.status_code < 500
     assert "not a Deployment Agent package" in resp.json()["detail"]
+
+
+def test_agent_cloud_update_route_submits_a_dacloud_job(
+    client: TestClient, transport: FakeTransport
+) -> None:
+    _add_ssh_credential(client)
+    resp = client.post("/api/env/default/servers/mgmt-01/agent-cloud-update", json={})
+    assert resp.status_code == 202, resp.text
+    assert resp.json()["kind"] == "cpuse.dacloud"
+    job = _wait_for_job(client, resp.json()["id"])
+    assert job["status"] == "succeeded", job["error"]
+    assert any("installer agent update not-interactive" in c for c in transport.commands)

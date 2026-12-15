@@ -1241,6 +1241,10 @@ button.link-btn.fw-name-link {
 }
 .radio-option input[type="radio"] { margin-top: 0.2rem; }
 .radio-option label { font-weight: normal; }
+/* An option that doesn't apply right now (e.g. the Update CPUSE Agent dialog's
+   "install from the package repo" with nothing newer stored). */
+.radio-option.disabled { opacity: 0.5; }
+.radio-option.disabled label { cursor: not-allowed; }
 
 /* Header note when this tab is holding session-cached credentials. */
 #cred-cache-note {

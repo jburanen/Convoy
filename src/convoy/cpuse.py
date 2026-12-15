@@ -229,6 +229,13 @@ class CPUSE:
     def uninstall(self, package_id: str) -> str:
         return self._run_installer(f"uninstall {_check_id(package_id)}", "uninstall")
 
+    def agent_update(self) -> str:
+        """``installer agent update not-interactive``: the Deployment Agent
+        updates itself from Check Point's cloud (the host needs outbound
+        internet access). The offline alternative is services/da_upgrade.py's
+        sk92449 RPM install."""
+        return self._run_installer("agent update", "agent update")
+
     def _run_installer(self, verb: str, action: str) -> str:
         """Run a mutating CPUSE verb, breaking the config lock only if it
         actually blocks us.

@@ -9,6 +9,37 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.3
+
+**Fixed: the CPUSE agent update never ran its post-install steps.** After
+`rpm -Uhv --force`, the update starts sk92449's remaining steps (killall clish,
+the confd restart and `dastart`) as one detached script. On a host where the
+job reaches expert mode from clish, the command that launched that script
+failed with a bash syntax error, so none of those steps ran. The job also
+waited 3 minutes for the script's log before failing. The launch command is
+fixed. If the script still doesn't start, the job now fails at its first check
+and reports why.
+
+**The agent RPM keeps its shipped name on the host.** It is transferred as
+`/var/log/upload/CPda-00-00.x86_64.rpm` (whatever name it has in the package)
+instead of a job-prefixed name, and removed after the update.
+
+**New: update the CPUSE agent from Check Point's cloud.** The Update CPUSE
+Agent dialog now offers two choices: install the newest stored agent package,
+or run `installer agent update not-interactive` so the agent updates itself
+from Check Point's cloud. The cloud option needs internet access on the host,
+but no package and no expert password. It runs as a `cpuse.dacloud` job and
+records the agent build before and after. It succeeds when the command does,
+and a build that stays the same is reported as a warning. If no stored package
+is newer than the host's agent, the package option is disabled and only the
+cloud update is offered.
+
+**Update CPUSE Agent shows wherever a host is behind.** All Gaia versions share
+one CPUSE agent, so the link now shows when a host's agent is older than the
+newest stored agent package, or older than the agent on any other management
+server or firewall in the environment. Before, it showed only when a newer
+package was stored.
+
 ## v1.6.2
 
 **Fixed: the CPUSE agent update refused current agent packages.** It required

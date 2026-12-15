@@ -800,6 +800,39 @@
   </div>
 </div>
 
+<!-- Update CPUSE Agent (a host's "Update CPUSE Agent" link — openAgentUpdateModal
+     in app.js): install the newest stored Deployment Agent package (sk92449's
+     offline procedure, cpuse.daupgrade), or have the agent update itself from
+     Check Point's cloud (cpuse.dacloud). Resolves "package" | "cloud" | null. -->
+<div id="agent-update-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="agent-update-title">
+  <div class="modal-card narrow">
+    <div class="modal-head">
+      <h2 id="agent-update-title"></h2>
+      <button type="button" id="agent-update-close" class="small" title="Close">✕</button>
+    </div>
+    <div id="agent-update-subject" class="confirm-subject"></div>
+    <div class="radio-option">
+      <input type="radio" name="agent-update-source" id="agent-update-source-package" value="package" checked>
+      <label for="agent-update-source-package">Install from the package repo:
+        <span id="agent-update-package" class="mono"></span><br>
+        <span class="muted">Also restarts clish and confd on the host, ending any open clish sessions there (sk92449).</span>
+      </label>
+    </div>
+    <div class="radio-option">
+      <input type="radio" name="agent-update-source" id="agent-update-source-cloud" value="cloud">
+      <label for="agent-update-source-cloud">Update from Check Point's cloud:
+        <span class="mono">installer agent update not-interactive</span><br>
+        <span class="muted">The host fetches the newest agent itself, so it needs internet access.</span>
+      </label>
+    </div>
+    <p class="hint">No reboot, and firewall traffic is unaffected. The host's details refresh when the job ends.</p>
+    <div class="cred-modal-actions">
+      <button type="button" id="agent-update-ok">Update agent</button>
+      <button type="button" id="agent-update-cancel" class="secondary">Cancel</button>
+    </div>
+  </div>
+</div>
+
 <!-- Toast stack (non-blocking messages, see toast() in app.js). Sits above
      every modal so an error raised while a dialog is open is still seen. -->
 <div id="toast-stack" aria-live="polite"></div>

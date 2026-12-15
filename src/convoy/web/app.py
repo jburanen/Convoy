@@ -298,6 +298,10 @@ class AgentUpgradeRequest(OperationCredentials):
     package: str  # a DeploymentAgent_*.tgz filename in the package store
 
 
+class AgentCloudUpdateRequest(OperationCredentials):
+    pass  # no package: the host fetches the agent from Check Point's cloud
+
+
 class PushToRepoRequest(OperationCredentials):
     pass  # credentials only — the target is always the environment's primary
 
@@ -1829,6 +1833,22 @@ def _register_routes(app: FastAPI) -> None:
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
 
+    @app.post("/api/env/{env}/servers/{name}/agent-cloud-update", status_code=202)
+    def server_agent_cloud_update(
+        env: str, name: str, body: AgentCloudUpdateRequest, request: Request
+    ) -> JobRecord:
+        """Run `installer agent update not-interactive` on the host
+        (services/da_upgrade.py, cpuse.dacloud). Refused for Spark firewalls."""
+        try:
+            return _da_service(request).submit_cloud_update(
+                env,
+                name,
+                credentials=_build_credentials(body.credentials, name, env),
+                triggered_by=_current_user(request),
+            )
+        except OrchestratorError as exc:
+            raise _map_error(exc) from exc
+
     @app.post("/api/env/{env}/servers/{name}/agent-upgrade", status_code=202)
     def server_agent_upgrade(
         env: str, name: str, body: AgentUpgradeRequest, request: Request
@@ -2171,6 +2191,22 @@ def _register_routes(app: FastAPI) -> None:
                 name,
                 body.package_id,
                 confirmed=body.confirmed,
+                credentials=_build_credentials(body.credentials, name, env),
+                triggered_by=_current_user(request),
+            )
+        except OrchestratorError as exc:
+            raise _map_error(exc) from exc
+
+    @app.post("/api/env/{env}/firewalls/{name}/agent-cloud-update", status_code=202)
+    def firewall_agent_cloud_update(
+        env: str, name: str, body: AgentCloudUpdateRequest, request: Request
+    ) -> JobRecord:
+        """Run `installer agent update not-interactive` on the host
+        (services/da_upgrade.py, cpuse.dacloud). Refused for Spark firewalls."""
+        try:
+            return _da_service(request).submit_cloud_update(
+                env,
+                name,
                 credentials=_build_credentials(body.credentials, name, env),
                 triggered_by=_current_user(request),
             )

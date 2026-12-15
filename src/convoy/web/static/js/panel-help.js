@@ -104,8 +104,11 @@ const PANEL_HELP = {
       "stored credential set; environments with credential storage disabled always refresh " +
       "by hand. Assign or change a server's credential set from the <strong>Edit</strong> " +
       "button on the Provisioning tab. <strong>Update CPUSE Agent</strong> appears next to " +
-      "Refresh when the Packages tab holds a newer Deployment Agent build than the server " +
-      "runs; it installs the newest one (no reboot) and refreshes the server when done.",
+      "Refresh when the server's agent is older than the newest one in the Packages tab or " +
+      "on any other host in this environment (all Gaia versions share one agent). It " +
+      "installs the stored package when that's newer, or has the agent update itself from " +
+      "Check Point's cloud (<span class=\"mono\">installer agent update</span>). Either way " +
+      "there's no reboot, and the server refreshes when done.",
   },
   firewalls: {
     title: "Firewalls",

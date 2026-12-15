@@ -1078,6 +1078,7 @@ document.addEventListener("keydown", (ev) => {
   closeServerModal();
   closeUninstallModal();
   closeSparkMajorVersionModal(false);
+  closeAgentUpdateModal(null);
 });
 
 document.getElementById("env-add-form").addEventListener("submit", async (ev) => {
@@ -2843,60 +2844,130 @@ function agentBuildNumber(raw) {
   return found.size === 1 ? [...found][0] : null;
 }
 
-// Shows "Update CPUSE Agent" on a state row only when the store holds a
-// Deployment Agent build newer than the host's last-detected one — never for
-// Spark (no CPUSE), a never-checked host, or one with a job already running.
-// Stashes the newest such package on the row for upgradeAgent().
-function renderAgentLink(stateRow) {
+// A state row's last-detected agent build, or null: never for Spark (no
+// CPUSE) or a never-checked host.
+function rowAgentBuild(stateRow) {
+  const data = stateRow._agentData;
+  return data && data.checked_at && !stateRow._agentIsSpark
+    ? agentBuildNumber(data.agent_build) : null;
+}
+
+// Newest agent build any host in the current environment reports —
+// management servers and firewalls alike, read off both tables' rows.
+function envNewestAgentBuild() {
+  let newest = null;
+  for (const row of document.querySelectorAll("tr.srv-state-row")) {
+    const build = rowAgentBuild(row);
+    if (build != null && (newest == null || build > newest)) newest = build;
+  }
+  return newest;
+}
+
+// Newest stored Deployment Agent package, or null.
+function newestAgentPackage() {
+  let best = null;
+  for (const pkg of agentPackages) if (!best || pkg.da_build > best.da_build) best = pkg;
+  return best;
+}
+
+// Shows "Update CPUSE Agent" on a state row when the host's agent is older
+// than either the newest stored agent package or the newest agent on any
+// other host in this environment: Gaia versions all share one agent, so a
+// build one host runs should reach them all (from the repo if stored there,
+// else from Check Point's cloud). Hidden while the host has a job running.
+function renderAgentLink(stateRow, envNewest = envNewestAgentBuild(), pkg = newestAgentPackage()) {
   const link = stateRow.querySelector(".srv-agent-upgrade-link");
   if (!link) return;
-  const data = stateRow._agentData;
   const name = stateRow.dataset.server || stateRow.dataset.firewall;
-  const current = data && data.checked_at && !stateRow._agentIsSpark
-    ? agentBuildNumber(data.agent_build) : null;
-  let best = null;
-  if (current != null) {
-    for (const pkg of agentPackages) {
-      if (pkg.da_build > current && (!best || pkg.da_build > best.da_build)) best = pkg;
-    }
-  }
+  const current = rowAgentBuild(stateRow);
+  const repoNewer = current != null && pkg != null && pkg.da_build > current;
+  const envNewer = current != null && envNewest != null && envNewest > current;
   const busy = !!(name && activeJobTargets.has(name));
-  link.classList.toggle("hidden", !best || busy);
-  if (best) {
-    link.dataset.package = best.filename;
-    link.title = `Install CPUSE Agent ${best.da_build} (currently ${current})`;
-  }
+  link.classList.toggle("hidden", !(repoNewer || envNewer) || busy);
+  const reasons = [];
+  if (repoNewer) reasons.push(`CPUSE Agent ${pkg.da_build} is in the package repo`);
+  if (envNewer) reasons.push(`another host here runs CPUSE Agent ${envNewest}`);
+  link.title = reasons.length ? `Currently ${current}; ${reasons.join(", and ")}` : "";
 }
 
+// Every row's link depends on every other row (the environment's newest
+// build), so any state change re-evaluates them all.
 function rerenderAgentLinks() {
-  for (const row of document.querySelectorAll("tr.srv-state-row")) renderAgentLink(row);
+  const envNewest = envNewestAgentBuild(); // once per pass, not once per row
+  const pkg = newestAgentPackage();
+  for (const row of document.querySelectorAll("tr.srv-state-row")) renderAgentLink(row, envNewest, pkg);
 }
 
-// `kind` is the API path segment: "servers" or "firewalls". The job refreshes
-// the host's detected state itself on every outcome (services/da_upgrade.py);
-// pollJobs() reloads the tables when it finishes (STATE_REFRESH_JOB_KINDS).
+// The Update CPUSE Agent dialog: which way to update. Resolves "package"
+// (install the newest stored agent package, sk92449's offline procedure) or
+// "cloud" (`installer agent update not-interactive`), or null if cancelled.
+let _agentUpdateResolve = null;
+
+// `pkg` is the newest stored agent package (or null). Installing it is only
+// offered when it's newer than the host's agent; otherwise the option is
+// disabled and the cloud update is the only choice.
+function openAgentUpdateModal({ name, current, pkg, envNewest }) {
+  if (_agentUpdateResolve) closeAgentUpdateModal(null);
+  document.getElementById("agent-update-title").textContent = `Update CPUSE Agent on ${name}?`;
+  document.getElementById("agent-update-subject").textContent =
+    `Currently running CPUSE Agent ${current ?? "?"}` +
+    (envNewest != null && current != null && envNewest > current
+      ? ` — another host in this environment runs ${envNewest}` : "");
+  const repoNewer = pkg != null && current != null && pkg.da_build > current;
+  const pkgRadio = document.getElementById("agent-update-source-package");
+  pkgRadio.disabled = !repoNewer;
+  pkgRadio.closest(".radio-option").classList.toggle("disabled", !repoNewer);
+  document.getElementById("agent-update-package").textContent = !pkg
+    ? "no agent package is stored"
+    : repoNewer
+      ? `CPUSE Agent ${pkg.da_build} (${pkg.filename})`
+      : `the newest stored, CPUSE Agent ${pkg.da_build}, isn't newer than this host's`;
+  document.getElementById(repoNewer ? "agent-update-source-package" : "agent-update-source-cloud")
+    .checked = true;
+  document.getElementById("agent-update-modal").classList.remove("hidden");
+  document.getElementById("agent-update-ok").focus();
+  return new Promise((resolve) => { _agentUpdateResolve = resolve; });
+}
+
+function closeAgentUpdateModal(result) {
+  const resolve = _agentUpdateResolve;
+  if (!resolve) return;
+  _agentUpdateResolve = null;
+  document.getElementById("agent-update-modal").classList.add("hidden");
+  resolve(result);
+}
+
+document.getElementById("agent-update-ok").addEventListener("click", () => {
+  const cloud = document.getElementById("agent-update-source-cloud").checked
+    || document.getElementById("agent-update-source-package").disabled;
+  closeAgentUpdateModal(cloud ? "cloud" : "package");
+});
+document.getElementById("agent-update-cancel").addEventListener("click", () => closeAgentUpdateModal(null));
+document.getElementById("agent-update-close").addEventListener("click", () => closeAgentUpdateModal(null));
+onBackdropClick("agent-update-modal", () => closeAgentUpdateModal(null));
+
+// `kind` is the API path segment: "servers" or "firewalls". Either job
+// refreshes the host's detected state itself on every outcome
+// (services/da_upgrade.py); pollJobs() reloads the tables when it finishes
+// (STATE_REFRESH_JOB_KINDS).
 async function upgradeAgent(kind, name, stateRow) {
   const link = stateRow.querySelector(".srv-agent-upgrade-link");
-  const filename = link.dataset.package;
-  const pkg = agentPackages.find((p) => p.filename === filename);
-  if (!pkg) { toast("That agent package is no longer in the package store."); return; }
-  const current = agentBuildNumber(stateRow._agentData?.agent_build);
-  if (!await confirmDialog({
-    title: `Update CPUSE Agent on ${name}?`,
-    subject: `CPUSE Agent ${current ?? "?"} → ${pkg.da_build} (${pkg.filename})`,
-    message:
-      "Installs the newer Deployment Agent and restarts it. No reboot, and firewall " +
-      "traffic is unaffected. The host's details refresh when the job ends.",
-    confirmLabel: "Update agent",
-  })) return;
-  const extra = await operationCredentials(name, "update the CPUSE agent", currentEnv, true);
+  const pkg = newestAgentPackage();
+  const current = rowAgentBuild(stateRow);
+  const source = await openAgentUpdateModal({ name, current, pkg, envNewest: envNewestAgentBuild() });
+  if (source === null) return;
+  const cloud = source === "cloud";
+  // The package install's sk92449 steps are expert-mode commands; the cloud
+  // update is a single clish command.
+  const extra = await operationCredentials(name, "update the CPUSE agent", currentEnv, !cloud);
   if (extra === null) return;
   link.classList.add("hidden"); // the job holds the host now; reload re-evaluates
   try {
-    const job = await api(envUrl(`/${kind}/${encodeURIComponent(name)}/agent-upgrade`), {
+    const path = cloud ? "agent-cloud-update" : "agent-upgrade";
+    const job = await api(envUrl(`/${kind}/${encodeURIComponent(name)}/${path}`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ package: pkg.filename, ...extra }),
+      body: JSON.stringify(cloud ? { ...extra } : { package: pkg.filename, ...extra }),
     });
     lastJobStatus.set(job.id, job.status); // so pollJobs() catches it even if it finishes fast
     await loadJobs();
@@ -2990,6 +3061,7 @@ function renderStateRow(stateRow, data, isSpark) {
   stateRow._agentData = data;
   stateRow._agentIsSpark = !!isSpark;
   renderAgentLink(stateRow);
+  rerenderAgentLinks(); // this host's build may change the environment's newest
   const summary = stateRow.querySelector(".srv-summary");
   const checked = stateRow.querySelector(".srv-checked");
   summary.replaceChildren();
@@ -3725,6 +3797,9 @@ async function loadFirewalls() {
   // lock together (restored selections may already imply a lock).
   applyFirewallPackageFilter();
   applyFirewallTableFilter(); // rows were just rebuilt — re-apply any typed filter
+  // Both tables are complete now (loadServers loads this one last), so every
+  // row can see the environment's newest agent build.
+  rerenderAgentLinks();
 }
 
 async function refreshFirewallState(name, row, stateRow) {
@@ -5804,11 +5879,12 @@ const openJobLogs = new Set(); // job ids whose progress log is expanded
 // ANY terminal status — see services/state_refresh.py and
 // watchForStateRefresh() below, which is what picks that up once it lands.
 // Keep in step with REFRESH_AFTER_JOB_KINDS there — except
-// cpuse.daupgrade, which refreshes its host in-job on every outcome
-// (services/da_upgrade.py) and is listed here only for the reload on finish.
+// cpuse.daupgrade and cpuse.dacloud, which refresh their host in-job on every
+// outcome (services/da_upgrade.py) and are listed here only for the reload on
+// finish.
 const STATE_REFRESH_JOB_KINDS = [
   "cpuse.import", "cpuse.import_cloud", "cpuse.install", "cpuse.uninstall",
-  "cpuse.daupgrade", "spark.scp", "spark.install", "pkgs.push_to_repo", "prov.connect_primary",
+  "cpuse.daupgrade", "cpuse.dacloud", "spark.scp", "spark.install", "pkgs.push_to_repo", "prov.connect_primary",
 ];
 // pkgs.* (services/pkgs_ops.py) executes immediately, so its own call sites
 // already reload the Packages table directly — this only exists as a

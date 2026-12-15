@@ -16,7 +16,11 @@ from convoy.inventory import Host, Inventory, Role, Site
 from convoy.jobs import JobRunner
 from convoy.packages import PackageStore
 from convoy.services.common import EnvironmentRegistry, HostConnector
-from convoy.services.da_upgrade import JOB_AGENT_UPGRADE, DeploymentAgentService
+from convoy.services.da_upgrade import (
+    JOB_AGENT_CLOUD,
+    JOB_AGENT_UPGRADE,
+    DeploymentAgentService,
+)
 from convoy.services.patching import PatchingService
 from convoy.store import JobRecord, JobStatus, Store
 from convoy.transport.ssh import CommandResult
@@ -105,7 +109,7 @@ def _transport(
     return FakeTransport(
         responses={
             "show installer status build": list(builds),
-            "setsid nohup": "",
+            "( setsid nohup": "",
             "sha1sum": f"{RPM_SHA1}  /var/log/upload/x.rpm",
             "rpm -Uhv": rpm,
             "cat ": post_log,
@@ -176,7 +180,8 @@ def test_upgrade_follows_the_sk92449_sequence(make: Make, store: Store) -> None:
     assert job.status == JobStatus.SUCCEEDED, _log(store, job)
     assert job.kind == JOB_AGENT_UPGRADE
     tag = job.id[:12]
-    remote_rpm = f"/var/log/upload/convoy-da-{tag}-CPda-00-00.x86_64.rpm"
+    # Transferred under exactly the name it ships with in the tgz.
+    remote_rpm = "/var/log/upload/CPda-00-00.x86_64.rpm"
     remote_log = f"/var/log/upload/convoy-da-{tag}.log"
 
     # Only the RPM travels — unpacked locally, as sk92449 step 1 says.
@@ -187,7 +192,7 @@ def test_upgrade_follows_the_sk92449_sequence(make: Make, store: Store) -> None:
 
     bash = transport.bash_commands
     assert f"rpm -Uhv --force {remote_rpm}" in bash
-    launch = next(c for c in bash if c.startswith("setsid nohup"))
+    launch = next(c for c in bash if c.startswith("( setsid nohup"))
     # Steps 4-6, in the SK's order, detached and logged.
     for earlier, later in [
         ("killall -v clish clishd", "tellpm process:confd;"),
@@ -196,9 +201,9 @@ def test_upgrade_follows_the_sk92449_sequence(make: Make, store: Store) -> None:
     ]:
         assert launch.index(earlier) < launch.index(later)
     assert ". /etc/profile.d/CP.sh" in launch
-    assert launch.endswith(f"> {remote_log} 2>&1 < /dev/null &")
+    assert launch.endswith(f"> {remote_log} 2>&1 < /dev/null & )")
     # sha1 verify → install → post-install → read its log → cleanup.
-    order = [_index(bash, p) for p in ("sha1sum", "rpm -Uhv", "setsid nohup", "cat ", "rm -f")]
+    order = [_index(bash, p) for p in ("sha1sum", "rpm -Uhv", "( setsid nohup", "cat ", "rm -f")]
     assert order == sorted(order)
     assert bash[-1] == f"rm -f {remote_rpm} {remote_log}"
 
@@ -222,7 +227,7 @@ def test_session_killed_by_killall_is_expected(make: Make, store: Store) -> None
     real = transport.run_bash
 
     def run_bash(command: str, *, timeout: float | None = None) -> CommandResult:
-        if command.startswith("setsid nohup"):
+        if command.startswith("( setsid nohup"):
             transport.bash_commands.append(command)
             raise TransportError("channel closed")
         return real(command, timeout=timeout)
@@ -231,6 +236,28 @@ def test_session_killed_by_killall_is_expected(make: Make, store: Store) -> None
     job = _run(make(transport), store)
     assert job.status == JobStatus.SUCCEEDED, _log(store, job)
     assert "session ended while launching" in _log(store, job)
+
+
+def test_script_that_never_launched_fails_fast_with_the_launch_error(
+    make: Make, store: Store
+) -> None:
+    """Seen on a real host: the launch errored and no log was ever written.
+    The job must say so at the first check, not wait out its budget."""
+    transport = _transport(["Build 2417"], post_log=(1, ""))  # cat: no such file
+    real = transport.run_bash
+
+    def run_bash(command: str, *, timeout: float | None = None) -> CommandResult:
+        if command.startswith("( setsid nohup"):
+            transport.bash_commands.append(command)
+            raise TransportError("bash: syntax error near unexpected token `;'")
+        return real(command, timeout=timeout)
+
+    transport.run_bash = run_bash  # type: ignore[method-assign]
+    job = _run(make(transport), store)
+    assert job.status == JobStatus.FAILED
+    assert "never started" in (job.error or "")
+    assert "syntax error" in (job.error or "")
+    assert sum(c.startswith("cat ") for c in transport.bash_commands) == 1
 
 
 def test_waits_for_the_post_install_log(make: Make, store: Store) -> None:
@@ -269,7 +296,7 @@ def test_downgrade_is_refused_before_any_transfer(make: Make, store: Store) -> N
     assert job.status == JobStatus.FAILED
     assert "downgrading the agent is not supported" in (job.error or "")
     assert transport.puts == []
-    assert not any(c.startswith(("rpm", "setsid", "rm -f")) for c in transport.bash_commands)
+    assert not any(c.startswith(("rpm", "( setsid", "rm -f")) for c in transport.bash_commands)
 
 
 def test_same_build_is_a_no_op(make: Make, store: Store) -> None:
@@ -293,7 +320,7 @@ def test_rpm_failure_fails_the_job_and_skips_post_install(make: Make, store: Sto
     job = _run(make(transport), store)
     assert job.status == JobStatus.FAILED
     assert "rpm install of the Deployment Agent failed" in (job.error or "")
-    assert not any(c.startswith("setsid") for c in transport.bash_commands)
+    assert not any(c.startswith("( setsid") for c in transport.bash_commands)
     assert transport.bash_commands[-1].startswith("rm -f ")
 
 
@@ -390,3 +417,73 @@ def test_target_state_is_refreshed_on_every_outcome(
     assert job.status == status
     assert refreshed == ["fw-01"]
     assert "refreshing detected state" in _log(store, job)
+
+
+# -- cloud update (cpuse.dacloud) ------------------------------------------------
+
+
+def _cloud_transport(builds: list[Resp], update: Resp = "Agent updated") -> FakeTransport:
+    return FakeTransport(
+        responses={
+            "show installer status build": list(builds),
+            "installer agent update": update,
+        }
+    )
+
+
+def _run_cloud(service: DeploymentAgentService, store: Store, host: str = "fw-01") -> JobRecord:
+    job = service.submit_cloud_update("default", host)
+    asyncio.run(service.runner.run_until_idle())
+    return store.get_job(job.id)
+
+
+def test_cloud_update_runs_the_installer_command(make: Make, store: Store) -> None:
+    transport = _cloud_transport(["Build 2806", "Build 2885"])
+    job = _run_cloud(make(transport), store)
+    assert job.status == JobStatus.SUCCEEDED, _log(store, job)
+    assert job.kind == JOB_AGENT_CLOUD == "cpuse.dacloud"
+    assert any("installer agent update not-interactive" in c for c in transport.commands)
+    assert "build 2806 → 2885" in _log(store, job)
+    # No package, no transfer, no expert-mode commands.
+    assert transport.puts == []
+    assert transport.bash_commands == []
+
+
+def test_cloud_update_with_nothing_newer_succeeds_with_a_warning(make: Make, store: Store) -> None:
+    transport = _cloud_transport(["Build 2885"])
+    job = _run_cloud(make(transport), store)
+    assert job.status == JobStatus.SUCCEEDED
+    assert "still reports build 2885" in _log(store, job)
+
+
+def test_cloud_update_command_failure_fails_the_job(make: Make, store: Store) -> None:
+    transport = _cloud_transport(["Build 2806"], update=(1, "Unable to reach the cloud"))
+    job = _run_cloud(make(transport), store)
+    assert job.status == JobStatus.FAILED
+    assert "agent update failed" in (job.error or "")
+
+
+def test_cloud_update_tolerates_the_agent_restarting(make: Make, store: Store) -> None:
+    transport = _cloud_transport(["Build 2806", (1, "CPUSE is not running"), "Build 2885"])
+    job = _run_cloud(make(transport), store)
+    assert job.status == JobStatus.SUCCEEDED, _log(store, job)
+    assert "build 2806 → 2885" in _log(store, job)
+
+
+def test_cloud_update_fails_if_the_agent_never_answers(make: Make, store: Store) -> None:
+    transport = _cloud_transport(["Build 2806", (1, "CPUSE is not running")])
+    job = _run_cloud(make(transport), store)
+    assert job.status == JobStatus.FAILED
+    assert "didn't answer with a build" in (job.error or "")
+
+
+def test_cloud_update_refuses_spark_and_refreshes_the_host(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    refreshed: list[str] = []
+    transport = _cloud_transport(["Build 2806", "Build 2885"])
+    service = _service(store, creds, packages, inventory, transport, refreshed)
+    with pytest.raises(InventoryError, match="Spark"):
+        service.submit_cloud_update("default", "spark-01")
+    _run_cloud(service, store)
+    assert refreshed == ["fw-01"]

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+import shutil
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -102,8 +104,8 @@ def test_extract_da_rpm_refuses_a_non_archive(tmp_path: Path) -> None:
 
 def test_post_install_command_runs_the_sk_steps_detached() -> None:
     cmd = post_install_command("/var/log/upload/convoy-da-abc.log")
-    assert cmd.startswith("setsid nohup bash -c ")
-    assert cmd.endswith("> /var/log/upload/convoy-da-abc.log 2>&1 < /dev/null &")
+    assert cmd.startswith("( setsid nohup bash -c ")
+    assert cmd.endswith("> /var/log/upload/convoy-da-abc.log 2>&1 < /dev/null & )")
     steps = [
         "killall -v clish clishd",
         "tellpm process:confd;",
@@ -113,6 +115,20 @@ def test_post_install_command_runs_the_sk_steps_detached() -> None:
     ]
     positions = [cmd.index(s) for s in steps]
     assert positions == sorted(positions)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash to syntax-check")
+def test_post_install_command_parses_with_the_exit_status_marker_appended() -> None:
+    """The expert session runs `<command>; echo <marker>:$?`. A trailing bare
+    `&` made that `&;`, a syntax error on a real host — check the real shape."""
+    cmd = post_install_command("/var/log/upload/convoy-da-abc.log")
+    result = subprocess.run(
+        ["bash", "-n", "-c", f"{cmd}; echo __CHKP_ORCH_RC__:$?"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_parse_post_install_log() -> None:

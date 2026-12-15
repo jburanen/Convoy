@@ -68,6 +68,12 @@ def test_clish_shell_sends_bare_command() -> None:
     ]
 
 
+def test_agent_update_runs_the_cloud_update_not_interactively() -> None:
+    runner = FakeRunner()
+    CPUSE(runner, shell=GaiaShell.CLISH).agent_update()
+    assert runner.commands == ["installer agent update not-interactive"]
+
+
 def test_install_and_uninstall_are_not_interactive() -> None:
     runner = FakeRunner()
     cpuse = CPUSE(runner, shell=GaiaShell.CLISH)

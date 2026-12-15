@@ -143,6 +143,13 @@ def post_install_command(log_path: str) -> str:
     and on a clish-login account the expert shell running our commands is a
     child of one: run inline, the job's own session would die mid-sequence.
     The leading sleep lets the launching command return before that happens.
+
+    The whole thing sits in a subshell, ``( … & )``, so it is a complete
+    command that something can follow: the expert session appends
+    ``; echo <exit-status marker>`` to every command it runs, and a bare
+    trailing ``&`` turned that into ``&;`` — a bash syntax error, so the
+    script never started (seen on a real host, v1.6.2). The redirect creates
+    the log as soon as the script launches, which is how the job tells.
     """
     lines = [
         "sleep 2",
@@ -156,7 +163,8 @@ def post_install_command(log_path: str) -> str:
     lines.append(f"echo {POST_INSTALL_DONE}")
     script = "; ".join(lines)
     return (
-        f"setsid nohup bash -c {shlex.quote(script)} > {shlex.quote(log_path)} 2>&1 < /dev/null &"
+        f"( setsid nohup bash -c {shlex.quote(script)} "
+        f"> {shlex.quote(log_path)} 2>&1 < /dev/null & )"
     )
 
 

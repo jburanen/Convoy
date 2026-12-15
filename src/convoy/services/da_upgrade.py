@@ -31,6 +31,10 @@ confirmation flag. It does hold the host lock (concurrency.py), so it never
 overlaps a CPUSE import or install on the same box. Restarting clish and confd
 does end other admins' clish sessions on the host — sk92449's own step.
 
+``cpuse.dacloud`` is the online alternative: one clish command,
+``installer agent update not-interactive``, with which the agent updates itself
+from Check Point's cloud. Same host checks, lock and refresh; no package.
+
 Step 10 runs inside the job, with the job's own credentials, rather than via
 services/state_refresh.py's after-job hook: that hook needs stored
 credentials, and this refresh must happen for every environment.
@@ -56,7 +60,14 @@ from ..deployment_agent import (
     parse_post_install_log,
     post_install_command,
 )
-from ..errors import CPUSEError, InventoryError, OrchestratorError, PackageError, PreCheckError
+from ..errors import (
+    CPUSEError,
+    InventoryError,
+    OrchestratorError,
+    PackageError,
+    PreCheckError,
+    TransportError,
+)
 from ..inventory import Host, Role
 from ..jobs import JobContext, JobRunner
 from ..packages import PackageStore
@@ -74,6 +85,8 @@ from .common import (
 )
 
 JOB_AGENT_UPGRADE = "cpuse.daupgrade"
+# The online alternative: the agent updates itself from Check Point's cloud.
+JOB_AGENT_CLOUD = "cpuse.dacloud"
 
 StateRefresher = Callable[[str, str, CredentialBundle | None], object]
 
@@ -113,6 +126,7 @@ class DeploymentAgentService:
         # in the app; None leaves the cache alone (unit tests).
         self._refresh = refresh
         runner.register(JOB_AGENT_UPGRADE, self._upgrade_job)
+        runner.register(JOB_AGENT_CLOUD, self._cloud_job)
 
     # -- submission -------------------------------------------------------------
 
@@ -142,6 +156,31 @@ class DeploymentAgentService:
             require_expert=True,  # every sk92449 step is an expert-mode command
         )
 
+    def submit_cloud_update(
+        self,
+        environment: str,
+        host_name: str,
+        *,
+        credentials: CredentialBundle | None = None,
+        triggered_by: str | None = None,
+    ) -> JobRecord:
+        """Enqueue ``installer agent update not-interactive`` — no package, no
+        transfer; the host fetches the newest agent from Check Point's cloud."""
+        connector = self.registry.get(environment)
+        host = self._gaia_host(connector, host_name)
+        return submit_host_job(
+            self.runner,
+            self._vault,
+            connector,
+            host,
+            JOB_AGENT_CLOUD,
+            store=self._store,
+            params={},
+            credentials=credentials,
+            triggered_by=triggered_by,
+            # clish-only: the update command and the build reads both are.
+        )
+
     @staticmethod
     def _gaia_host(connector: HostConnector, host_name: str) -> Host:
         host = connector.patchable_host(host_name)
@@ -156,6 +195,89 @@ class DeploymentAgentService:
 
     async def _upgrade_job(self, ctx: JobContext) -> None:
         await asyncio.to_thread(self._do_upgrade, ctx)
+
+    async def _cloud_job(self, ctx: JobContext) -> None:
+        await asyncio.to_thread(self._do_cloud_update, ctx)
+
+    def _do_cloud_update(self, ctx: JobContext) -> None:
+        """Run the command; its success is the verdict. The build before and
+        after are reported, not judged: Check Point's cloud may simply have
+        nothing newer, which leaves the build unchanged and is not a failure.
+        The agent must answer again afterwards, though — one that doesn't
+        after updating itself is a real problem."""
+        connector = self.registry.get(ctx.job.environment)
+        host = self._gaia_host(connector, ctx.job.target or "")
+        creds = job_run_credentials(connector, self._vault, ctx.job)
+        try:
+            client = connector.connect(host, creds)
+            try:
+                cpuse = CPUSE(client, shell=client.shell)
+                ctx.set_status("checking agent build")
+                before = parse_agent_build(cpuse.agent_build())
+                ctx.log(f"Deployment Agent build before: {before if before else 'unknown'}")
+                ctx.raise_if_cancelled()
+                ctx.set_status("updating agent from the cloud")
+                ctx.log("$ installer agent update not-interactive")
+                try:
+                    output = cpuse.agent_update()
+                except TransportError as exc:
+                    # The agent restarts itself as part of the update; if that
+                    # takes this session with it, whether the update landed is
+                    # for the build check below to say.
+                    ctx.log(f"session ended during the update: {exc}", level="warning")
+                else:
+                    if output:
+                        ctx.log(f"installer agent update output:\n{output}")
+            finally:
+                _close_quietly(client)
+            after = self._wait_for_agent(connector, host, creds, ctx)
+            if before is not None and after > before:
+                ctx.log(f"Deployment Agent updated: build {before} → {after}")
+            elif before is not None and after == before:
+                ctx.log(
+                    f"Deployment Agent still reports build {after} — Check Point's cloud had "
+                    "no newer build for this host, or the update didn't apply (see the output "
+                    "above)",
+                    level="warning",
+                )
+            else:
+                ctx.log(f"Deployment Agent now reports build {after}")
+        finally:
+            ctx.set_status(None)
+            self._refresh_target(ctx, host, creds)
+
+    def _wait_for_agent(
+        self,
+        connector: HostConnector,
+        host: Host,
+        creds: CredentialBundle | None,
+        ctx: JobContext,
+    ) -> int:
+        """The agent's build once it answers again, on fresh connections."""
+        ctx.set_status("waiting for the agent")
+        last = "no answer yet"
+        for attempt in range(1, self._verify_attempts + 1):
+            try:
+                client = connector.connect(host, creds)
+                try:
+                    raw = CPUSE(client, shell=client.shell).agent_build()
+                finally:
+                    _close_quietly(client)
+            except OrchestratorError as exc:
+                last = str(exc)
+            else:
+                build = parse_agent_build(raw)
+                if build is not None:
+                    return build
+                last = raw.strip() or "empty output"
+            if attempt < self._verify_attempts:
+                time.sleep(self._verify_delay)
+        waited = self._verify_attempts * self._verify_delay
+        raise CPUSEError(
+            f"after the cloud update the Deployment Agent didn't answer with a build "
+            f"within {waited:.0f}s (last: {last}) — check `show installer status build` "
+            "on the host"
+        )
 
     def _do_upgrade(self, ctx: JobContext) -> None:
         connector = self.registry.get(ctx.job.environment)
@@ -189,11 +311,10 @@ class DeploymentAgentService:
         package = str(ctx.job.params["package"])
         target_build = _require_da_build(package)
         local_tgz = self._packages.path_for(package)
-        # Job-unique names in the shared staging directory: the job id is hex,
-        # so both are safe to put on a command line unquoted or quoted.
-        tag = ctx.job.id[:12]
-        remote_log = posixpath.join(self._staging_dir, f"convoy-da-{tag}.log")
-        remote_rpm: str | None = None  # named after the RPM, once unpacked
+        # The script's log is job-unique (the job id is hex, safe on a command
+        # line); the RPM keeps the exact name it ships with, known once unpacked.
+        remote_log = posixpath.join(self._staging_dir, f"convoy-da-{ctx.job.id[:12]}.log")
+        remote_rpm: str | None = None
         staged = False
 
         try:
@@ -225,7 +346,8 @@ class DeploymentAgentService:
 
                     self._check_disk_space(client, rpm.size, rpm.name, ctx)
 
-                    remote_rpm = posixpath.join(self._staging_dir, f"convoy-da-{tag}-{rpm.name}")
+                    # Exactly as it ships in the tgz — never renamed.
+                    remote_rpm = posixpath.join(self._staging_dir, rpm.name)
                     ctx.log(f"transferring {rpm.name} to {host.name}:{remote_rpm}")
                     staged = True  # from here on, a partial file may exist to clean up
                     remote_size = client.put(
@@ -243,11 +365,11 @@ class DeploymentAgentService:
                     ctx.raise_if_cancelled()  # last safe stop before replacing the agent
                     ctx.set_status("installing agent")
                     self._install_rpm(client, remote_rpm, ctx)
-                    self._launch_post_install(client, remote_log, ctx)
+                    launch_error = self._launch_post_install(client, remote_log, ctx)
                 finally:
                     _close_quietly(client)
 
-            self._wait_for_post_install(connector, host, creds, remote_log, ctx)
+            self._wait_for_post_install(connector, host, creds, remote_log, launch_error, ctx)
             self._wait_for_build(connector, host, creds, target_build, ctx)
         finally:
             ctx.set_status(None)
@@ -298,10 +420,11 @@ class DeploymentAgentService:
             )
 
     @staticmethod
-    def _launch_post_install(client: Transport, remote_log: str, ctx: JobContext) -> None:
-        """Start sk92449 steps 4-6 detached. A dropped session here is
-        expected (step 4 kills clish, maybe ours): whether the script really
-        started is settled by its log, in _wait_for_post_install."""
+    def _launch_post_install(client: Transport, remote_log: str, ctx: JobContext) -> str | None:
+        """Start sk92449 steps 4-6 detached. A dropped session here can be
+        benign (step 4 kills clish, maybe ours) or a real failure to launch, so
+        it is returned rather than judged: _wait_for_post_install settles it by
+        whether the script's log exists."""
         ctx.log(
             "launching sk92449 post-install steps (killall -v clish clishd; tellpm "
             "process:confd; tellpm process:confd t; $DADIR/bin/dastart) — clish sessions "
@@ -310,11 +433,16 @@ class DeploymentAgentService:
         try:
             result = client.run_bash(post_install_command(remote_log))
         except OrchestratorError as exc:
-            ctx.log(f"session ended while launching (expected when clish is killed): {exc}")
-            return
+            ctx.log(
+                f"session ended while launching — checking the script's log to see whether it "
+                f"started: {exc}",
+                level="warning",
+            )
+            return str(exc)
         if not result.ok:
             detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.exit_status}"
             raise CPUSEError(f"could not launch the post-install steps: {detail}")
+        return None
 
     def _wait_for_post_install(
         self,
@@ -322,8 +450,12 @@ class DeploymentAgentService:
         host: Host,
         creds: CredentialBundle | None,
         remote_log: str,
+        launch_error: str | None,
         ctx: JobContext,
     ) -> None:
+        """A log that doesn't exist once the host answers means the script
+        never launched (its redirect creates the file at once): fail now with
+        whatever the launch said, rather than wait out the budget for nothing."""
         ctx.set_status("restarting clish, confd and the agent")
         last = "no log yet"
         for _ in range(self._verify_attempts):
@@ -333,6 +465,13 @@ class DeploymentAgentService:
             except OrchestratorError as exc:
                 last = f"host not answering yet: {exc}"
                 continue
+            if text is None:
+                raise CPUSEError(
+                    f"the RPM installed, but the post-install steps (clish/confd restart, "
+                    f"dastart) never started — {remote_log} doesn't exist"
+                    + (f"; launching them failed: {launch_error}" if launch_error else "")
+                    + " — run them by hand per sk92449 and check `show installer status build`"
+                )
             result = parse_post_install_log(text)
             if result.done:
                 ctx.log(f"post-install steps finished:\n{text.strip()}")
@@ -395,13 +534,14 @@ class DeploymentAgentService:
     @staticmethod
     def _read_remote(
         connector: HostConnector, host: Host, creds: CredentialBundle | None, path: str
-    ) -> str:
+    ) -> str | None:
+        """The file's content, or None if it doesn't exist (or can't be read)."""
         client = connector.connect(host, creds)
         try:
             result = client.run_bash(f"cat {shlex.quote(path)} 2>/dev/null")
         finally:
             _close_quietly(client)
-        return result.stdout if result.ok else ""
+        return result.stdout if result.ok else None
 
     @staticmethod
     def _cleanup(
@@ -446,4 +586,4 @@ def _require_da_build(package_filename: str) -> int:
     return build
 
 
-__all__ = ["JOB_AGENT_UPGRADE", "DeploymentAgentService"]
+__all__ = ["JOB_AGENT_CLOUD", "JOB_AGENT_UPGRADE", "DeploymentAgentService"]
