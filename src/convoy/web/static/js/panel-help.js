@@ -86,6 +86,10 @@ const PANEL_HELP = {
         "repository via the Management API, so it's available there for policy installs and " +
         "hotfix imports from SmartConsole or CDT. It runs as a background job (large-file " +
         "transfer + server-side import) — track it on the <strong>Jobs</strong> tab.",
+      "A CPUSE Deployment Agent package (<span class=\"mono\">DeploymentAgent_000002885_1.tgz</span>) " +
+        "shows its build here, read from the filename. Install it from the Management or " +
+        "Firewalls panel with <strong>Upgrade the CPUSE Deployment Agent</strong>, not the " +
+        "import picker.",
     ],
   },
   servers: {
@@ -100,7 +104,10 @@ const PANEL_HELP = {
       "succeeded), or on demand with <strong>Refresh</strong>. An automatic refresh needs a " +
       "stored credential set; environments with credential storage disabled always refresh " +
       "by hand. Assign or change a server's credential set from the <strong>Edit</strong> " +
-      "button on the Provisioning tab.",
+      "button on the Provisioning tab. <strong>Upgrade the CPUSE Deployment Agent</strong> " +
+      "installs a stored agent package on each selected server (extract, " +
+      "<span class=\"mono\">rpm -Uhv</span>, then confirm the new build) — no reboot; a host " +
+      "already on a newer build is refused.",
   },
   firewalls: {
     title: "Firewalls",
@@ -117,7 +124,9 @@ const PANEL_HELP = {
       "firewall is first added or imported from a discovery scan, and after any package " +
       "transfer, import or install job on it (whether or not the job succeeded), or on " +
       "demand with <strong>Refresh</strong>. An automatic refresh needs a stored credential " +
-      "set; environments with credential storage disabled always refresh by hand.",
+      "set; environments with credential storage disabled always refresh by hand. " +
+      "<strong>Upgrade the CPUSE Deployment Agent</strong> works as on the Management tab; " +
+      "Spark firewalls have no agent and are skipped.",
   },
   cdt: {
     title: "Firewall deployment (CDT)",

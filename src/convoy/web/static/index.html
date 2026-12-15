@@ -342,6 +342,14 @@
             <input type="text" id="bulk-import-cloud-id" placeholder="CPUSE package identifier">
             <button type="button" id="bulk-import-cloud-btn" class="small">Import from cloud to selected</button>
           </div>
+          <!-- Deployment Agent packages (DeploymentAgent_*.tgz) are listed only
+               here, never in the import picker above: they are installed by
+               their own job (services/da_upgrade.py), not imported into CPUSE. -->
+          <div class="bulk-import-row">
+            <label class="muted" for="bulk-agent-package">Upgrade the CPUSE Deployment Agent:</label>
+            <select id="bulk-agent-package"><option value="">— agent package —</option></select>
+            <button type="button" id="bulk-agent-btn" class="small">Upgrade agent on selected</button>
+          </div>
         </div>
 
         <!-- Same divider line as the Firewalls panel's (.table-intro): the
@@ -397,6 +405,14 @@
             <label class="muted" for="fw-bulk-import-cloud-id">Or import directly from Check Point's cloud:</label>
             <input type="text" id="fw-bulk-import-cloud-id" placeholder="CPUSE package identifier">
             <button type="button" id="fw-bulk-import-cloud-btn" class="small">Import from cloud to selected</button>
+          </div>
+          <!-- Deployment Agent packages (DeploymentAgent_*.tgz) are listed only
+               here, never in the import picker above: they are installed by
+               their own job (services/da_upgrade.py), not imported into CPUSE. Spark firewalls have no CPUSE agent and are skipped. -->
+          <div class="bulk-import-row">
+            <label class="muted" for="fw-bulk-agent-package">Upgrade the CPUSE Deployment Agent:</label>
+            <select id="fw-bulk-agent-package"><option value="">— agent package —</option></select>
+            <button type="button" id="fw-bulk-agent-btn" class="small">Upgrade agent on selected</button>
           </div>
         </div>
 

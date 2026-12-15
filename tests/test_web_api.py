@@ -2078,3 +2078,38 @@ def test_upload_within_the_limit_still_works(client: TestClient) -> None:
         "/api/packages", files={"file": ("small.tgz", b"x" * 2048, "application/gzip")}
     )
     assert resp.status_code == 200, resp.text
+
+
+# -- Deployment Agent upgrade ------------------------------------------------------
+
+
+def test_agent_package_shows_its_build_and_upgrades_through_the_api(
+    client: TestClient, transport: FakeTransport
+) -> None:
+    _add_ssh_credential(client)
+    _upload_package(client, "DeploymentAgent_000002885_1.tgz")
+    listed = {p["filename"]: p for p in client.get("/api/packages").json()}
+    assert listed["DeploymentAgent_000002885_1.tgz"]["da_build"] == 2885
+
+    # Already on the package's build: the job runs end to end as a no-op, so
+    # this exercises the route and job wiring without a real install to wait on.
+    transport.responses["show installer status build"] = "Build number: 2885"
+    resp = client.post(
+        "/api/env/default/servers/mgmt-01/agent-upgrade",
+        json={"package": "DeploymentAgent_000002885_1.tgz"},
+    )
+    assert resp.status_code == 202, resp.text
+    assert resp.json()["kind"] == "cpuse.agent_upgrade"
+    job = _wait_for_job(client, resp.json()["id"])
+    assert job["status"] == "succeeded", job["error"]
+    assert transport.puts == []
+
+
+def test_agent_upgrade_rejects_a_non_agent_package(client: TestClient) -> None:
+    _add_ssh_credential(client)
+    _upload_package(client)
+    resp = client.post(
+        "/api/env/default/servers/mgmt-01/agent-upgrade", json={"package": "jhf.tgz"}
+    )
+    assert 400 <= resp.status_code < 500
+    assert "not a Deployment Agent package" in resp.json()["detail"]

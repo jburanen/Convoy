@@ -43,6 +43,7 @@ from ..errors import CredentialError, OrchestratorError
 from ..inventory import Role
 from ..reporting import get_logger
 from .connect_primary import JOB_CONNECT_PRIMARY
+from .da_upgrade import JOB_AGENT_UPGRADE
 from .patching import JOB_IMPORT, JOB_IMPORT_CLOUD, JOB_INSTALL, JOB_UNINSTALL
 from .pkg_repo_ops import JOB_PKG_PUSH_TO_REPO
 from .spark_patching import JOB_INSTALL as JOB_SPARK_INSTALL
@@ -65,6 +66,7 @@ REFRESH_AFTER_JOB_KINDS = frozenset(
         JOB_IMPORT_CLOUD,
         JOB_INSTALL,
         JOB_UNINSTALL,
+        JOB_AGENT_UPGRADE,
         JOB_SPARK_TRANSFER,
         JOB_SPARK_INSTALL,
         JOB_PKG_PUSH_TO_REPO,

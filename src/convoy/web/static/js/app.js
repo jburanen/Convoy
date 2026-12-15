@@ -287,9 +287,26 @@ document.addEventListener("keydown", (ev) => {
 // those panels' own load functions AND by loadPackages() itself, so a
 // package uploaded/deleted on the Packages tab is reflected everywhere
 // immediately instead of only after that other panel's next full reload.
+// Import pickers: every package except Deployment Agent ones, which are not
+// imported into CPUSE but installed by their own job — see populateAgentSelect.
 function populatePackageSelect(select, packages) {
   select.replaceChildren(new Option("— package —", ""));
-  for (const pkg of packages) select.appendChild(new Option(pkg.filename, pkg.filename));
+  for (const pkg of packages) {
+    if (pkg.da_build != null) continue;
+    select.appendChild(new Option(pkg.filename, pkg.filename));
+  }
+}
+
+// Upgrade-agent pickers: only Deployment Agent packages, labelled by the build
+// their filename names (PackageRecord.da_build), newest build first.
+function populateAgentSelect(select, packages) {
+  const keep = select.value;
+  select.replaceChildren(new Option("— agent package —", ""));
+  const agents = packages.filter((p) => p.da_build != null).sort((a, b) => b.da_build - a.da_build);
+  for (const pkg of agents) {
+    select.appendChild(new Option(`DA build ${pkg.da_build} (${pkg.filename})`, pkg.filename));
+  }
+  if ([...select.options].some((o) => o.value === keep)) select.value = keep;
 }
 
 function fmtTime(iso) {
@@ -2689,6 +2706,7 @@ async function loadServers() {
   const credSetByName = new Map(sets.map((s) => [s.name, s]));
 
   populatePackageSelect(document.getElementById("bulk-import-package"), packages);
+  populateAgentSelect(document.getElementById("bulk-agent-package"), packages);
 
   for (const srv of sortByRole(editable)) {
     // Provisioning tab: inventory row with a Remove action (env management —
@@ -3239,7 +3257,7 @@ document.getElementById("srv-select-all").addEventListener("change", (ev) => {
 // `btn` even if a target's import failed to start (so one bad target doesn't
 // stop the rest). `getTargets` supplies the checked row names for whichever
 // table `btn` belongs to.
-async function bulkImport(btn, getTargets, perServer) {
+async function bulkImport(btn, getTargets, perServer, verb = "Import") {
   const targets = getTargets();
   if (!targets.length) {
     toast("Select at least one row below (checkbox in the first column) first.");
@@ -3260,7 +3278,7 @@ async function bulkImport(btn, getTargets, perServer) {
         if (job && job.id) submitted.push(job.id);
       } catch (e) {
         cacheEvictCreds(name);
-        toast(`Import to ${name} failed to start: ${e.message}`, "error");
+        toast(`${verb} on ${name} failed to start: ${e.message}`, "error");
       }
     }
     if (submitted.length) selectTab("jobs");
@@ -3292,6 +3310,46 @@ function fmtBytes(n) {
 // shortfall as a browser alert rather than a job they could inspect. A
 // shortfall now fails the import job itself, and an override-eligible one
 // offers "Retry with override" on the job row -- see LOW_SPACE_OVERRIDABLE_RE.
+
+// Upgrade the CPUSE Deployment Agent on each checked row (services/da_upgrade.py).
+// `kind` is the URL segment, "servers" or "firewalls". No reboot, no traffic
+// impact — but it does replace a running service, so it asks once first.
+async function bulkAgentUpgrade(btn, selectId, getTargets, kind) {
+  const select = document.getElementById(selectId);
+  const pkg = select.value;
+  if (!pkg) { toast("Choose a Deployment Agent package first."); return; }
+  const targets = getTargets();
+  if (!targets.length) {
+    toast("Select at least one row below (checkbox in the first column) first.");
+    return;
+  }
+  const label = select.options[select.selectedIndex].textContent;
+  if (!await confirmDialog({
+    title: "Upgrade the Deployment Agent?",
+    subject: `${targets.length} host${targets.length === 1 ? "" : "s"}: ${targets.join(", ")}`,
+    message:
+      `Installs ${label} on each selected host and restarts its CPUSE agent. ` +
+      "No reboot, and firewall traffic is unaffected. A host already on a newer build is refused.",
+    confirmLabel: "Upgrade agent",
+  })) return;
+  bulkImport(btn, () => targets, async (name) => {
+    const extra = await operationCredentials(name, "upgrade the Deployment Agent", currentEnv, true);
+    if (extra === null) { toast(`Skipped ${name}: credentials not provided.`); return; }
+    const job = await api(envUrl(`/${kind}/${encodeURIComponent(name)}/agent-upgrade`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ package: pkg, ...extra }),
+    });
+    lastJobStatus.set(job.id, job.status);
+    return job;
+  }, "Agent upgrade");
+}
+
+document.getElementById("bulk-agent-btn").addEventListener("click", () => {
+  bulkAgentUpgrade(
+    document.getElementById("bulk-agent-btn"), "bulk-agent-package", selectedServerNames, "servers"
+  );
+});
 
 document.getElementById("bulk-import-btn").addEventListener("click", () => {
   const btn = document.getElementById("bulk-import-btn");
@@ -3341,6 +3399,7 @@ document.getElementById("bulk-import-cloud-btn").addEventListener("click", () =>
 function packageKind(filename) {
   const lower = filename.toLowerCase();
   if (lower.endsWith(".img")) return "spark_image";
+  if (/^deploymentagent_\d+(_\d+)?\.tgz$/.test(lower)) return "deployment_agent";
   if (lower.endsWith(".tar") || lower.endsWith(".tgz") || lower.endsWith(".tar.gz")) return "archive";
   return "unknown";
 }
@@ -3545,6 +3604,7 @@ async function loadFirewalls() {
   populateFirewallTagsDatalist(editable);
 
   populatePackageSelect(document.getElementById("fw-bulk-import-package"), packages);
+  populateAgentSelect(document.getElementById("fw-bulk-agent-package"), packages);
 
   for (const fw of sortByRole(editable)) {
     const state = stateByName.get(fw.name);
@@ -4084,6 +4144,24 @@ document.getElementById("fw-select-all").addEventListener("change", (ev) => {
 });
 
 document.getElementById("fw-bulk-import-package").addEventListener("change", applyFirewallRowLockFromPackage);
+
+// Spark (Gaia Embedded) firewalls have no CPUSE agent: they're left out of the
+// selection here, with a note, rather than failing one job each server-side.
+function selectedGaiaFirewallNames() {
+  const rows = [...document.querySelectorAll("#firewalls-table .fw-select:checked")];
+  const spark = rows.filter((cb) => cb.closest("tr").dataset.role === "spark_firewall");
+  if (spark.length) {
+    toast(`Skipping ${spark.map((cb) => cb.dataset.firewall).join(", ")}: Spark firewalls have no Deployment Agent.`);
+  }
+  return rows.filter((cb) => !spark.includes(cb)).map((cb) => cb.dataset.firewall);
+}
+
+document.getElementById("fw-bulk-agent-btn").addEventListener("click", () => {
+  bulkAgentUpgrade(
+    document.getElementById("fw-bulk-agent-btn"), "fw-bulk-agent-package",
+    selectedGaiaFirewallNames, "firewalls"
+  );
+});
 
 document.getElementById("fw-bulk-import-btn").addEventListener("click", () => {
   const btn = document.getElementById("fw-bulk-import-btn");
@@ -5207,8 +5285,11 @@ async function loadPackages() {
     // package file itself at upload time (hfconfig.extract_package_metadata,
     // packages.py) — "—" for anything uploaded before this shipped, or
     // that wasn't a readable CPUSE archive (e.g. a non-CPUSE file).
-    row.querySelector(".pkg-compat").textContent =
-      [pkg.direct_base_version, pkg.take_number ? `Take ${pkg.take_number}` : null, pkg.category]
+    // A Deployment Agent package carries no hf.config; its build comes from
+    // the filename instead (PackageRecord.da_build).
+    row.querySelector(".pkg-compat").textContent = pkg.da_build != null
+      ? `Deployment Agent build ${pkg.da_build}`
+      : [pkg.direct_base_version, pkg.take_number ? `Take ${pkg.take_number}` : null, pkg.category]
         .filter(Boolean)
         .join(" · ") || "—";
 
@@ -5317,6 +5398,8 @@ async function loadPackages() {
   // switching tabs alone doesn't re-fetch anything (see selectTab()).
   populatePackageSelect(document.getElementById("bulk-import-package"), packages);
   populatePackageSelect(document.getElementById("fw-bulk-import-package"), packages);
+  populateAgentSelect(document.getElementById("bulk-agent-package"), packages);
+  populateAgentSelect(document.getElementById("fw-bulk-agent-package"), packages);
 }
 
 // Shared upload path for the form and drag & drop. The multipart body itself
@@ -5698,7 +5781,7 @@ const openJobLogs = new Set(); // job ids whose progress log is expanded
 // Keep in step with REFRESH_AFTER_JOB_KINDS there.
 const STATE_REFRESH_JOB_KINDS = [
   "cpuse.import", "cpuse.import_cloud", "cpuse.install", "cpuse.uninstall",
-  "spark.scp", "spark.install", "pkgs.push_to_repo", "prov.connect_primary",
+  "cpuse.agent_upgrade", "spark.scp", "spark.install", "pkgs.push_to_repo", "prov.connect_primary",
 ];
 // pkgs.* (services/pkgs_ops.py) executes immediately, so its own call sites
 // already reload the Packages table directly — this only exists as a

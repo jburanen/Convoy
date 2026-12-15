@@ -89,7 +89,15 @@ from ..cpuse import (
 from ..cpuse import extract_take as cpuse_extract_take
 from ..cpuse import extract_version as cpuse_extract_version
 from ..credentials import CredentialBundle, JobCredentialVault
-from ..errors import CPUSEError, JobError, OrchestratorError, PreCheckError, TransportError
+from ..deployment_agent import is_da_package
+from ..errors import (
+    CPUSEError,
+    JobError,
+    OrchestratorError,
+    PackageError,
+    PreCheckError,
+    TransportError,
+)
 from ..hfconfig import HfConfig, extract_hf_config
 from ..inventory import Host
 from ..jobs import JobContext, JobRunner, JobTimedOut
@@ -522,6 +530,11 @@ class PatchingService:
         reported (see retry_import_with_override) — it's re-verified, not
         trusted blindly: the job's own _check_disk_space still fails closed
         below _MIN_OVERRIDE_MULTIPLIER, no override can cross that floor."""
+        if is_da_package(package_filename):
+            raise PackageError(
+                f"{package_filename!r} is a Deployment Agent package — it isn't imported "
+                "into CPUSE; use Upgrade Deployment Agent instead"
+            )
         connector = self.registry.get(environment)
         host = connector.patchable_host(host_name)
         self._packages.path_for(package_filename)  # validates record + content file

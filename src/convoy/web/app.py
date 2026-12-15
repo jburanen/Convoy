@@ -67,6 +67,7 @@ from ..services.cdt_ops import CDTService
 from ..services.common import ClientFactory, EnvironmentRegistry
 from ..services.connect_primary import PrimaryConnectService
 from ..services.cred_ops import CredentialJobService
+from ..services.da_upgrade import DeploymentAgentService
 from ..services.discovery import DiscoveryService, MgmtClientFactory
 from ..services.environments import EnvironmentManager
 from ..services.firewall_bootstrap import FirewallBootstrapService
@@ -291,6 +292,10 @@ class StageRequest(OperationCredentials):
 
 class GenerateRequest(OperationCredentials):
     pass  # credentials only
+
+
+class AgentUpgradeRequest(OperationCredentials):
+    package: str  # a DeploymentAgent_*.tgz filename in the package store
 
 
 class PushToRepoRequest(OperationCredentials):
@@ -659,6 +664,9 @@ def create_app(
         cdt_service = CDTService(
             registry=registry, packages=packages, runner=runner, vault=vault, store=store
         )
+        da_service = DeploymentAgentService(
+            registry=registry, packages=packages, runner=runner, vault=vault, store=store
+        )
         # No runner: package CRUD runs synchronously (services/pkgs_ops.py).
         pkgs_jobs = PackageJobService(packages=packages, store=store)
         # Only when the store is actually unlocked — a locked store already
@@ -735,6 +743,7 @@ def create_app(
         app.state.runner = runner
         app.state.service = service
         app.state.spark_service = spark_service
+        app.state.da_service = da_service
         app.state.cdt = cdt_service
         app.state.pkgs_jobs = pkgs_jobs
         app.state.cred_jobs = cred_jobs
@@ -870,6 +879,11 @@ def _register_auth_middleware(app: FastAPI) -> None:
 
 def _service(request: Request) -> PatchingService:
     service: PatchingService = request.app.state.service
+    return service
+
+
+def _da_service(request: Request) -> DeploymentAgentService:
+    service: DeploymentAgentService = request.app.state.da_service
     return service
 
 
@@ -1810,6 +1824,23 @@ def _register_routes(app: FastAPI) -> None:
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
 
+    @app.post("/api/env/{env}/servers/{name}/agent-upgrade", status_code=202)
+    def server_agent_upgrade(
+        env: str, name: str, body: AgentUpgradeRequest, request: Request
+    ) -> JobRecord:
+        """Upgrade the CPUSE Deployment Agent from a stored DeploymentAgent_*.tgz
+        (services/da_upgrade.py). Refused for Spark firewalls."""
+        try:
+            return _da_service(request).submit_upgrade(
+                env,
+                name,
+                body.package,
+                credentials=_build_credentials(body.credentials, name, env),
+                triggered_by=_current_user(request),
+            )
+        except OrchestratorError as exc:
+            raise _map_error(exc) from exc
+
     # -- firewalls (patching view; same CPUSE mechanics as servers) --------------
     # These are thin wrappers around the exact same PatchingService methods used
     # above — CPUSE import/install doesn't care whether the target is a
@@ -2135,6 +2166,23 @@ def _register_routes(app: FastAPI) -> None:
                 name,
                 body.package_id,
                 confirmed=body.confirmed,
+                credentials=_build_credentials(body.credentials, name, env),
+                triggered_by=_current_user(request),
+            )
+        except OrchestratorError as exc:
+            raise _map_error(exc) from exc
+
+    @app.post("/api/env/{env}/firewalls/{name}/agent-upgrade", status_code=202)
+    def firewall_agent_upgrade(
+        env: str, name: str, body: AgentUpgradeRequest, request: Request
+    ) -> JobRecord:
+        """Upgrade the CPUSE Deployment Agent from a stored DeploymentAgent_*.tgz
+        (services/da_upgrade.py). Refused for Spark firewalls."""
+        try:
+            return _da_service(request).submit_upgrade(
+                env,
+                name,
+                body.package,
                 credentials=_build_credentials(body.credentials, name, env),
                 triggered_by=_current_user(request),
             )

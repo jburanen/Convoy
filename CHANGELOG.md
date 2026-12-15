@@ -9,6 +9,26 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.0
+
+**Upgrade the CPUSE Deployment Agent from a stored package.** Upload a
+Deployment Agent package (for example `DeploymentAgent_000002885_1.tgz`) to
+the Packages tab. Its Package Info column shows the agent build taken from the
+filename (here, "Deployment Agent build 2885"). The Management and Firewalls
+panels now have an **Upgrade the CPUSE Deployment Agent** row. It upgrades the
+agent on each selected Gaia host as a tracked job, using the offline procedure
+in sk92449:
+
+1. Check the running build and refuse a downgrade. If the host already runs
+   that build, the job ends without changing anything.
+2. Upload the package and verify its sha1 on the host.
+3. Extract the RPM and install it with `rpm -Uhv --force`.
+4. Wait until the agent reports the new build.
+
+The job doesn't reboot the host. Spark firewalls have no Deployment Agent, so
+they are skipped. Agent packages are kept out of the CPUSE import pickers, and
+an attempt to import one into CPUSE is refused.
+
 ## v1.5.1
 
 **Small screens get a warning.** Convoy's UI is built for a desktop-sized

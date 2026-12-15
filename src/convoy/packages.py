@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import BinaryIO, Literal
 
 from .config import DEFAULT_PACKAGE_RETENTION_DAYS
+from .deployment_agent import is_da_package
 from .errors import PackageError
 from .hfconfig import extract_package_metadata
 from .store import PackageRecord, Store, utcnow
@@ -184,7 +185,7 @@ class PackageStore:
         return rec
 
 
-PackageKind = Literal["spark_image", "archive", "unknown"]
+PackageKind = Literal["spark_image", "deployment_agent", "archive", "unknown"]
 
 
 def package_kind(filename: str) -> PackageKind:
@@ -194,12 +195,16 @@ def package_kind(filename: str) -> PackageKind:
     kept in sync by hand rather than a shared import — hfconfig.py is
     imported *by* this module, so the reverse import would be circular).
     ``"spark_image"`` is a bare ``.img``, Gaia Embedded's
-    upgrade_revert_image.sh convention. Used both by the Spark transfer job
+    upgrade_revert_image.sh convention. ``"deployment_agent"`` is a CPUSE
+    Deployment Agent tgz (deployment_agent.py) — an archive by extension, but
+    installed by its own job rather than imported into CPUSE. Used both by the Spark transfer job
     (to reject a mismatched package before enqueuing) and mirrored in
     app.js as packageKind() for the Firewalls-panel selector filtering."""
     lower = filename.lower()
     if lower.endswith(".img"):
         return "spark_image"
+    if is_da_package(filename):
+        return "deployment_agent"
     if lower.endswith((".tar", ".tgz", ".tar.gz")):
         return "archive"
     return "unknown"

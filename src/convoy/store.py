@@ -19,9 +19,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from .concurrency import Caps, Lock, cap_reason, find_conflict, host_lock
+from .deployment_agent import da_build_from_filename
 from .errors import StoreError
 
 
@@ -138,6 +139,14 @@ class PackageRecord(BaseModel):
     def pinned(self) -> bool:
         """Kept indefinitely — no retention deadline set."""
         return self.expires_at is None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def da_build(self) -> int | None:
+        """CPUSE Deployment Agent build named by the filename
+        (``DeploymentAgent_000002885_1.tgz`` → 2885), None for any other
+        package. Derived, not stored: the filename is the only source."""
+        return da_build_from_filename(self.filename)
 
 
 class EnvironmentRow(BaseModel):

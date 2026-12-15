@@ -124,6 +124,7 @@ def test_the_job_kinds_that_trigger_a_refresh() -> None:
         "cpuse.import_cloud",
         "cpuse.install",
         "cpuse.uninstall",
+        "cpuse.agent_upgrade",
         "spark.scp",
         "spark.install",
         "pkgs.push_to_repo",
