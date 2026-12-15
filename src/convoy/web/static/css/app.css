@@ -896,7 +896,9 @@ button.link-btn.fw-name-link {
    spaces) gets its own box instead of sitting in the title, wrapping at any
    character rather than widening the dialog. */
 .confirm-subject {
-  margin: 0.75rem 0 0;
+  /* Bottom gap: what follows (a .hint with no top margin, or radio options)
+     would otherwise sit flush against the box. */
+  margin: 0.75rem 0 1.1rem;
   padding: 0.5rem 0.65rem;
   font-family: var(--mono);
   font-size: 0.86rem;
@@ -906,9 +908,6 @@ button.link-btn.fw-name-link {
   overflow-wrap: anywhere;
 }
 .confirm-subject.hidden { display: none; }
-/* Update CPUSE Agent dialog: radio options follow the box directly here, not a
-   paragraph with its own top margin as in #confirm-modal. */
-#agent-update-subject { margin-bottom: 1.1rem; }
 #confirm-modal.danger #confirm-modal-message { color: var(--warn); }
 
 /* ---- toasts (toast() in app.js) ----

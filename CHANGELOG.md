@@ -9,6 +9,13 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.8
+
+**Space below the filename box in confirm dialogs.** Confirm dialogs that show
+a package or host in a box (Install on a host, and others built on the same
+confirm dialog) now leave a gap below it, as the Update CPUSE Agent dialog
+already did, instead of running the message straight into it.
+
 ## v1.6.7
 
 **Delete comes first in the Packages tab's actions.** Every package has a
