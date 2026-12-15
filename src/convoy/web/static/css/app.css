@@ -904,6 +904,9 @@ button.link-btn.fw-name-link {
   overflow-wrap: anywhere;
 }
 .confirm-subject.hidden { display: none; }
+/* Update CPUSE Agent dialog: radio options follow the box directly here, not a
+   paragraph with its own top margin as in #confirm-modal. */
+#agent-update-subject { margin-bottom: 1.1rem; }
 #confirm-modal.danger #confirm-modal-message { color: var(--warn); }
 
 /* ---- toasts (toast() in app.js) ----
