@@ -139,7 +139,6 @@ These gates define the major version releases - the milestones may change in the
 🤞 RADIUS auth option  
 🤞 Timed/scheduled install actions  
 🤞 Separate AD group auth per environment?  
-🤞 For major version upgrades, handle the gateway object version change via API  
 
 #### Provisioning
 🤞 Generate password option on bootstrapping  
@@ -155,7 +154,7 @@ These gates define the major version releases - the milestones may change in the
 🤞 Leverage the firewall family identifier built into Spark filenames to limit choices  
 🤞 Change "test creds" to "test connectivity" and also test ping, suggest to allow ping if it fails for job status monitoring  
 ✨ Make test connectivity/creds hidden after successful test  
-🤞 During or after the upgrade process (Spark and Force), update firewall object version using Mgmt API  
+🤞 During or after the major version upgrade process (Spark and Force), update firewall object version using Mgmt API - this must be handled on the cluster object where applicable  
 
 #### CDT Patching
 ⏫ Plan to be developed for v2 release    
