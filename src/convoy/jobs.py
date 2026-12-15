@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
-from .errors import JobError
+from .concurrency import Caps, Lock, explain_conflict, host_lock, lock_order
+from .errors import JobConflictError, JobError
 from .reporting import get_logger
 from .store import JobEvent, JobRecord, JobStatus, Store
 
@@ -88,19 +89,22 @@ Handler = Callable[[JobContext], Awaitable[None]]
 
 class JobRunner:
     """Claims PENDING jobs from the store and runs them, ``max_concurrent`` at a
-    time. Instantiate once per process; share the ``Store`` with the web app."""
+    time and within ``caps`` per job class (see concurrency.py). Instantiate
+    once per process; share the ``Store`` with the web app."""
 
     def __init__(
         self,
         store: Store,
         *,
         max_concurrent: int = 2,
+        caps: Caps | None = None,
         on_job_finished: Callable[[str], None] | None = None,
     ) -> None:
         if max_concurrent < 1:
             raise JobError("max_concurrent must be >= 1")
         self._store = store
         self._max_concurrent = max_concurrent
+        self._caps = caps
         self._handlers: dict[str, Handler] = {}
         self._wake = asyncio.Event()
         # The loop the runner is driven on, recorded when it starts. submit()
@@ -137,8 +141,14 @@ class JobRunner:
         environment: str = "default",
         job_id: str | None = None,
         triggered_by: str | None = None,
+        locks: Iterable[Lock] | None = None,
     ) -> JobRecord:
         """Persist a PENDING job and wake the runner. Returns immediately.
+
+        ``locks`` are the resources the job holds until it finishes, from
+        ``concurrency.plan_locks``; omitted, a job with a target holds just
+        that host. A job whose locks conflict with a pending or running job's
+        is refused with JobConflictError rather than queued.
 
         ``job_id`` lets the caller pre-register per-job state (e.g. in-memory
         credentials) *before* the job becomes claimable, closing the race where
@@ -156,8 +166,13 @@ class JobRunner:
         )
         if job_id is not None:
             fields["id"] = job_id
+        if locks is None:
+            locks = [host_lock(environment, target)] if target else []
+        fields["locks"] = sorted(set(locks), key=lock_order)
         job = JobRecord(**fields)
-        self._store.insert_job(job)
+        conflict = self._store.insert_job_unless_conflict(job)
+        if conflict is not None:
+            raise JobConflictError(_conflict_message(*conflict))
         self._notify()
         logger.info(
             "job submitted", job_id=job.id, kind=kind, target=target, environment=environment
@@ -202,7 +217,7 @@ class JobRunner:
             # wakes the wait below rather than being lost.
             self._wake.clear()
             while len(tasks) < self._max_concurrent:
-                job = self._store.claim_next_pending()
+                job = self._store.claim_next_pending(self._caps)
                 if job is None:
                     break
                 tasks.add(asyncio.create_task(self._run(job)))
@@ -275,3 +290,23 @@ class JobRunner:
                     self._on_job_finished(job.id)
                 except Exception as exc:  # never let cleanup crash the runner
                     logger.warning("job finalizer failed", job_id=job.id, error=str(exc))
+
+
+def _conflict_message(blocker: JobRecord, lock: Lock) -> str:
+    status = blocker.status.value
+    kind, _, rest = lock.key.partition(":")
+    if kind == "host":
+        host = rest.split("/", 1)[1]
+        if blocker.target and host == blocker.target.strip().lower():
+            host = blocker.target
+            via = ""
+        else:  # held as part of a CDT fleet run on another host
+            via = f" ({blocker.kind} on {blocker.target!r} includes it)"
+        return (
+            f"a job is already {status} for {host!r}{via} — wait for it to finish "
+            "before starting another"
+        )
+    return (
+        f"refused: {blocker.kind} on {blocker.target!r} is already {status}, and "
+        f"{explain_conflict(lock)} — wait for it to finish before starting this"
+    )

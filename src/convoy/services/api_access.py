@@ -33,6 +33,7 @@ import contextlib
 import re
 from dataclasses import dataclass
 
+from ..concurrency import HostFacts, plan_locks
 from ..errors import CredentialError, OrchestratorError, TransportError
 from ..jobs import JobContext, JobRunner
 from ..store import JobRecord
@@ -162,6 +163,12 @@ class ApiAccessService:
             params={"is_mds": connector.is_mds},
             environment=environment,
             triggered_by=triggered_by,
+            # Restarts the API server: no other job may be using it meanwhile.
+            locks=plan_locks(
+                JOB_REPAIR_API_ACCESS,
+                environment,
+                HostFacts(name=primary.name, is_mgmt=True, is_primary=True),
+            ),
         )
 
     # -- job handler --------------------------------------------------------------

@@ -233,3 +233,46 @@ def test_cdt_submits_refuse_a_host_that_already_has_a_running_job(
     ):
         with pytest.raises(JobError, match="already"):
             submit()
+
+
+# -- CDT fleet locks (concurrency.py R2) ---------------------------------------------
+
+
+def _add_candidate_firewalls(store: Store) -> None:
+    from convoy.store import FirewallRow
+
+    for i, name in enumerate(("fw-a1", "fw-a2", "fw-other")):
+        store.upsert_firewall(
+            FirewallRow(environment="default", name=name, address=f"192.0.2.3{i}", role="firewall")
+        )
+
+
+def test_execute_locks_every_candidate_it_can_identify(service: CDTService, store: Store) -> None:
+    _add_candidate_firewalls(store)
+    job = service.submit_execute("default", "mgmt-01", confirmed=True)
+    keys = {lock.key for lock in store.get_job(job.id).locks}
+    assert {"host:default/mgmt-01", "host:default/fw-a1", "host:default/fw-a2"} <= keys
+    assert "host:default/fw-other" not in keys
+
+
+def test_a_firewall_in_a_queued_execute_refuses_its_own_jobs(
+    service: CDTService, store: Store
+) -> None:
+    from convoy.errors import JobConflictError
+
+    _add_candidate_firewalls(store)
+    service.submit_execute("default", "mgmt-01", confirmed=True)
+
+    async def noop(ctx: object) -> None:
+        return None
+
+    service.runner.register("cpuse.import", noop)  # type: ignore[arg-type]
+    with pytest.raises(JobConflictError, match="includes it"):
+        service.runner.submit("cpuse.import", target="fw-a1", environment="default")
+    service.runner.submit("cpuse.import", target="fw-other", environment="default")
+
+
+def test_candidates_cannot_change_under_a_queued_execute(service: CDTService) -> None:
+    service.submit_execute("default", "mgmt-01", confirmed=True)  # left PENDING
+    with pytest.raises(CDTError, match="refusing to change candidates"):
+        service.save_candidates("default", "mgmt-01", CandidatesFile(header=["x"], rows=[["y"]]))

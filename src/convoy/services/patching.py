@@ -101,7 +101,6 @@ from .common import (
     HostConnector,
     ProgressReporter,
     Transport,
-    ensure_host_free,
     format_bytes,
     job_run_credentials,
     remote_free_bytes,
@@ -516,7 +515,6 @@ class PatchingService:
         below _MIN_OVERRIDE_MULTIPLIER, no override can cross that floor."""
         connector = self.registry.get(environment)
         host = connector.patchable_host(host_name)
-        ensure_host_free(self._store, environment, host_name)
         self._packages.path_for(package_filename)  # validates record + content file
         return submit_host_job(
             self.runner,
@@ -524,6 +522,7 @@ class PatchingService:
             connector,
             host,
             JOB_IMPORT,
+            store=self._store,
             params={"package": package_filename, "force_low_space": force_low_space},
             credentials=credentials,
             triggered_by=triggered_by,
@@ -545,13 +544,13 @@ class PatchingService:
         the host needs outbound internet access."""
         connector = self.registry.get(environment)
         host = connector.patchable_host(host_name)
-        ensure_host_free(self._store, environment, host_name)
         return submit_host_job(
             self.runner,
             self._vault,
             connector,
             host,
             JOB_IMPORT_CLOUD,
+            store=self._store,
             params={"package_id": package_id},
             credentials=credentials,
             triggered_by=triggered_by,
@@ -577,13 +576,13 @@ class PatchingService:
             )
         connector = self.registry.get(environment)
         host = connector.patchable_host(host_name)
-        ensure_host_free(self._store, environment, host_name)
         return submit_host_job(
             self.runner,
             self._vault,
             connector,
             host,
             JOB_INSTALL,
+            store=self._store,
             params={"package_id": package_id, "verify_first": verify_first},
             credentials=credentials,
             triggered_by=triggered_by,
@@ -612,13 +611,13 @@ class PatchingService:
             )
         connector = self.registry.get(environment)
         host = connector.patchable_host(host_name)
-        ensure_host_free(self._store, environment, host_name)
         return submit_host_job(
             self.runner,
             self._vault,
             connector,
             host,
             JOB_UNINSTALL,
+            store=self._store,
             params={"package_id": package_id},
             credentials=credentials,
             triggered_by=triggered_by,

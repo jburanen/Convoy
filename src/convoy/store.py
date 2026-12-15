@@ -21,6 +21,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from .concurrency import Caps, Lock, cap_reason, find_conflict, host_lock
 from .errors import StoreError
 
 
@@ -88,6 +89,17 @@ class JobRecord(BaseModel):
     # a headline status, not history. None for job kinds that never call
     # JobContext.set_status(); the UI falls back to blank while running.
     status_text: str | None = None
+    # Resources this job holds from submit to finish (see concurrency.py).
+    # Empty for jobs recorded before v32 and for the immediate pkgs./cred./
+    # prov. records, which never wait in the queue.
+    locks: list[Lock] = Field(default_factory=list)
+
+    def effective_locks(self) -> list[Lock]:
+        """``locks``, or for a row older than them, the host lock its target
+        implies — so a job queued before an upgrade still blocks its host."""
+        if self.locks:
+            return self.locks
+        return [host_lock(self.environment, self.target)] if self.target else []
 
 
 class JobEvent(BaseModel):
@@ -621,6 +633,12 @@ _MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE environments ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;
     UPDATE environments SET sort_order =
         (SELECT COUNT(*) FROM environments AS e WHERE e.name < environments.name);
+    """,
+    # v32: the resource locks a job holds (concurrency.py), as a JSON list of
+    # [key, mode] pairs. Checked against every pending/running job's at submit
+    # and against every running job's at claim.
+    """
+    ALTER TABLE jobs ADD COLUMN locks TEXT NOT NULL DEFAULT '[]';
     """,
 )
 
@@ -1199,26 +1217,50 @@ class Store:
 
     def insert_job(self, job: JobRecord) -> None:
         with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO jobs (id, kind, target, environment, username, params, status,"
-                " created_at, started_at, finished_at, error, cancel_requested, install_log)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    job.id,
-                    job.kind,
-                    job.target,
-                    job.environment,
-                    job.username,
-                    json.dumps(job.params),
-                    job.status.value,
-                    job.created_at.isoformat(),
-                    _iso(job.started_at),
-                    _iso(job.finished_at),
-                    job.error,
-                    int(job.cancel_requested),
-                    job.install_log,
-                ),
-            )
+            self._insert_job(conn, job)
+
+    def insert_job_unless_conflict(self, job: JobRecord) -> tuple[JobRecord, Lock] | None:
+        """Insert ``job`` unless one of its locks conflicts with a pending or
+        running job's; then insert nothing and return (that job, the lock of
+        ``job``'s that collided). The check and the insert share one write
+        transaction, so two requests racing for the same host can't both pass."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE status IN (?, ?) ORDER BY created_at, rowid",
+                (JobStatus.PENDING.value, JobStatus.RUNNING.value),
+            ).fetchall()
+            for row in rows:
+                active = _job_from_row(row)
+                hit = find_conflict(job.locks, active.effective_locks())
+                if hit is not None:
+                    return active, hit[0]
+            self._insert_job(conn, job)
+        return None
+
+    @staticmethod
+    def _insert_job(conn: sqlite3.Connection, job: JobRecord) -> None:
+        conn.execute(
+            "INSERT INTO jobs (id, kind, target, environment, username, params, status,"
+            " created_at, started_at, finished_at, error, cancel_requested, install_log, locks)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                job.id,
+                job.kind,
+                job.target,
+                job.environment,
+                job.username,
+                json.dumps(job.params),
+                job.status.value,
+                job.created_at.isoformat(),
+                _iso(job.started_at),
+                _iso(job.finished_at),
+                job.error,
+                int(job.cancel_requested),
+                job.install_log,
+                json.dumps([lock.to_json() for lock in job.locks]),
+            ),
+        )
 
     def set_status_text(self, job_id: str, text: str | None) -> None:
         """Overwrite the live headline status shown in the Jobs tab's Output
@@ -1330,16 +1372,50 @@ class Store:
             cur = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
         return cur.rowcount > 0
 
-    def claim_next_pending(self) -> JobRecord | None:
-        """Atomically move the oldest PENDING job to RUNNING and return it."""
+    def claim_next_pending(self, caps: Caps | None = None) -> JobRecord | None:
+        """Atomically move the oldest PENDING job that can start now to RUNNING
+        and return it, or None if none can.
+
+        A job can't start while one of its locks conflicts with a running
+        job's (only possible for a job queued before an upgrade, since submit
+        refuses conflicts), or while its class is at its cap in ``caps``. Such
+        a job is skipped, not waited on, so it never holds up the jobs queued
+        behind it; its status text says what it is waiting for. A job already
+        asked to cancel is always claimed, so the runner can finish it now."""
         with self._connect() as conn:
-            row = conn.execute(
-                "UPDATE jobs SET status = ?, started_at = ? WHERE id ="
-                " (SELECT id FROM jobs WHERE status = ? ORDER BY created_at, rowid LIMIT 1)"
-                " RETURNING *",
-                (JobStatus.RUNNING.value, utcnow().isoformat(), JobStatus.PENDING.value),
-            ).fetchone()
-        return None if row is None else _job_from_row(row)
+            conn.execute("BEGIN IMMEDIATE")
+            running = [
+                _job_from_row(r)
+                for r in conn.execute(
+                    "SELECT * FROM jobs WHERE status = ?", (JobStatus.RUNNING.value,)
+                ).fetchall()
+            ]
+            pending = conn.execute(
+                "SELECT * FROM jobs WHERE status = ? ORDER BY created_at, rowid",
+                (JobStatus.PENDING.value,),
+            ).fetchall()
+            held = [lock for job in running for lock in job.effective_locks()]
+            for row in pending:
+                job = _job_from_row(row)
+                wait: str | None = None
+                if not job.cancel_requested:
+                    hit = find_conflict(job.effective_locks(), held)
+                    if hit is not None:
+                        blocker = next(r for r in running if hit[1] in r.effective_locks())
+                        wait = f"queued: waiting for {blocker.kind} on {blocker.target}"
+                    elif caps is not None:
+                        wait = cap_reason(job.kind, (r.kind for r in running), caps)
+                if wait is not None:
+                    if job.status_text != wait:
+                        conn.execute("UPDATE jobs SET status_text = ? WHERE id = ?", (wait, job.id))
+                    continue
+                claimed = conn.execute(
+                    "UPDATE jobs SET status = ?, started_at = ?, status_text = NULL"
+                    " WHERE id = ? RETURNING *",
+                    (JobStatus.RUNNING.value, utcnow().isoformat(), job.id),
+                ).fetchone()
+                return _job_from_row(claimed)
+        return None
 
     def finish_job(self, job_id: str, status: JobStatus, error: str | None = None) -> None:
         if not status.is_terminal:
@@ -1569,6 +1645,7 @@ def _job_from_row(row: sqlite3.Row) -> JobRecord:
         install_log=row["install_log"],
         install_log_path=row["install_log_path"],
         status_text=row["status_text"],
+        locks=[Lock.from_json(pair) for pair in json.loads(row["locks"])],
     )
 
 

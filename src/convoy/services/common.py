@@ -9,9 +9,10 @@ and open a transport via a swappable factory (tests inject fakes).
 from __future__ import annotations
 
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Protocol
 
+from ..concurrency import HostFacts, plan_locks
 from ..credentials import (
     Credential,
     CredentialBundle,
@@ -20,11 +21,11 @@ from ..credentials import (
     JobCredentialVault,
     ensure_ssh_credential,
 )
-from ..errors import CredentialError, InventoryError, JobError, TransportError
+from ..errors import CredentialError, InventoryError, TransportError
 from ..inventory import FIREWALL_ROLES, MANAGEMENT_PLANE_ROLES, Host, Inventory, Role
 from ..jobs import JobContext, JobRunner
 from ..reporting import get_logger
-from ..store import JobRecord, JobStatus, Store, new_id
+from ..store import JobRecord, Store, new_id
 from ..transport.ssh import CommandResult, GaiaSession, GaiaShell
 
 _MGMT_ROLES = MANAGEMENT_PLANE_ROLES
@@ -309,6 +310,23 @@ class HostConnector:
         return self._client_factory(host, creds)
 
 
+_PRIMARY_ROLES = frozenset({Role.PRIMARY_SMS, Role.PRIMARY_MDS, Role.MANAGEMENT, Role.MDS})
+
+
+def host_facts(store: Store, environment: str, host: Host) -> HostFacts:
+    """What concurrency.plan_locks needs to know about ``host``: whether it is
+    a management server (the legacy coarse roles count as primaries), and for
+    a firewall its cluster, as discovery recorded it."""
+    if host.role not in FIREWALL_ROLES:
+        return HostFacts(name=host.name, is_mgmt=True, is_primary=host.role in _PRIMARY_ROLES)
+    row = store.get_firewall(environment, host.name)
+    return HostFacts(
+        name=host.name,
+        cluster=row.cluster_name if row is not None else None,
+        is_cluster_member=host.role is Role.CLUSTER_MEMBER,
+    )
+
+
 def submit_host_job(
     runner: JobRunner,
     vault: JobCredentialVault,
@@ -316,19 +334,30 @@ def submit_host_job(
     host: Host,
     kind: str,
     *,
+    store: Store,
     params: dict[str, object] | None = None,
     credentials: CredentialBundle | None = None,
     triggered_by: str | None = None,
     require_expert: bool = False,
+    fleet: Sequence[HostFacts] = (),
 ) -> JobRecord:
-    """Validate credentials for a host job and enqueue it. For storage-disabled
-    environments the credentials are stashed in the vault under the job id
-    *before* the job is submitted (so the runner can't start it first), and
-    removed again if submission fails. ``triggered_by`` is the logged-in
-    username, recorded on the job for the Jobs tab's User column/filter.
-    ``require_expert`` is set by the caller for job kinds that will actually
-    escalate to expert mode — see ``HostConnector.require_credentials``."""
+    """Validate credentials for a host job and enqueue it, holding the locks
+    concurrency.plan_locks gives its kind (``fleet``: a CDT run's candidate
+    firewalls). Refused with JobConflictError if they collide with a pending
+    or running job's — another job on this host, a reboot elsewhere in its
+    cluster, and so on — whether the UI showed it as busy or not.
+
+    For storage-disabled environments the credentials are stashed in the
+    vault under the job id *before* the job is submitted (so the runner can't
+    start it first), and removed again if submission fails. ``triggered_by``
+    is the logged-in username, recorded on the job for the Jobs tab's User
+    column/filter. ``require_expert`` is set by the caller for job kinds that
+    will actually escalate to expert mode — see
+    ``HostConnector.require_credentials``."""
     creds = connector.require_credentials(host, credentials, require_expert=require_expert)
+    locks = plan_locks(
+        kind, connector.environment, host_facts(store, connector.environment, host), fleet=fleet
+    )
     job_id = new_id()
     if creds is not None:
         vault.put(job_id, creds)
@@ -340,6 +369,7 @@ def submit_host_job(
             environment=connector.environment,
             job_id=job_id,
             triggered_by=triggered_by,
+            locks=locks,
         )
     except Exception:
         vault.discard(job_id)
@@ -356,30 +386,24 @@ def job_run_credentials(
     return vault.require(job.id)
 
 
-def ensure_host_free(store: Store, environment: str, host_name: str) -> None:
-    """Refuse to start a new job while one is already pending/running for this
-    host — two operations touching the same box's CPUSE/SSH (or, for Spark,
-    expert-mode) state at once is unsafe. Mirrors the Firewalls/Management tab
-    UI, which replaces a busy host's selection checkbox with a status glyph
-    for the same reason (see app.js markRowIfJobActive) — this is the
-    enforcement behind that, since a stale page or a direct API call could
-    otherwise still race two jobs onto the same host. Scoped to the
-    environment too — host names are only unique within one, not globally.
-    Shared by every host-job-submitting service: PatchingService,
-    SparkPatchingService, CDTService and PackageRepoService. The latter two
-    skipped it until 2026-08-26 — which mattered most for CDT, where a stage
-    can rewrite the shared candidates CSV underneath a running execute."""
-    active = store.list_jobs(
-        targets=[host_name],
-        environments=[environment],
-        statuses=[JobStatus.PENDING, JobStatus.RUNNING],
-        limit=1,
-    )
-    if active:
-        raise JobError(
-            f"a job is already {active[0].status.value} for {host_name!r} — wait for it "
-            "to finish before starting another"
-        )
+def fleet_facts(store: Store, environment: str, names: Iterable[str]) -> list[HostFacts]:
+    """HostFacts for the firewalls named in a CDT candidates file. A name that
+    is a cluster object pulls in every member of that cluster too, since CDT
+    lists clusters either way depending on version. Names this environment
+    doesn't know are skipped: there is nothing local to lock them against."""
+    wanted = {n.strip().lower() for n in names if n and n.strip()}
+    facts: list[HostFacts] = []
+    for fw in store.list_firewalls(environment):
+        cluster = (fw.cluster_name or "").strip().lower()
+        if fw.name.strip().lower() in wanted or (cluster and cluster in wanted):
+            facts.append(
+                HostFacts(
+                    name=fw.name,
+                    cluster=fw.cluster_name,
+                    is_cluster_member=fw.role == Role.CLUSTER_MEMBER,
+                )
+            )
+    return facts
 
 
 class ProgressReporter:

@@ -34,6 +34,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from .. import __version__
 from ..archive import JobArchiver
 from ..cdt import CandidatesFile
+from ..concurrency import OVERALL_CAP, default_caps
 from ..config import Config
 from ..credentials import (
     Credential,
@@ -50,6 +51,7 @@ from ..errors import (
     CDTError,
     CredentialError,
     InventoryError,
+    JobConflictError,
     JobError,
     OrchestratorError,
     PackageError,
@@ -637,7 +639,12 @@ def create_app(
             if state_refresh is not None:
                 state_refresh.after_job(job_id)
 
-        runner = JobRunner(store, on_job_finished=job_finished)
+        runner = JobRunner(
+            store,
+            max_concurrent=OVERALL_CAP,
+            caps=default_caps(cfg.defaults.max_concurrent_firewalls),
+            on_job_finished=job_finished,
+        )
         service = PatchingService(
             registry=registry, packages=packages, runner=runner, vault=vault, store=store
         )
@@ -987,6 +994,8 @@ def _map_error(exc: OrchestratorError) -> HTTPException:
         status = 502
     elif isinstance(exc, StoreError):
         status = 404 if "not found" in str(exc) else 400
+    elif isinstance(exc, JobConflictError):
+        status = 409
     elif isinstance(exc, JobError):
         status = 400
     return HTTPException(status_code=status, detail=str(exc))

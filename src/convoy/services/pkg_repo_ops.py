@@ -44,7 +44,6 @@ from .common import (
     EnvironmentRegistry,
     HostConnector,
     api_auth,
-    ensure_host_free,
     job_run_credentials,
     submit_host_job,
 )
@@ -103,9 +102,9 @@ class PackageRepoService:
         self._packages = packages
         self.runner = runner
         self._vault = vault
-        # Only to answer "is this host already busy?" — see ensure_host_free.
-        # This SFTPs a GB-scale package to the primary and drives a server-side
-        # import, so it must not overlap a CPUSE install on that same box.
+        # For job locks (concurrency.py). This SFTPs a GB-scale package to the
+        # primary and drives a server-side import, so it must not overlap a
+        # CPUSE install on that same box.
         self._store = store
         self._mgmt_client_factory = mgmt_client_factory or _default_repo_client_factory
         self._staging_dir = staging_dir
@@ -125,7 +124,6 @@ class PackageRepoService:
     ) -> JobRecord:
         connector = self.registry.get(environment)
         host = connector.primary_mgmt_host()
-        ensure_host_free(self._store, environment, host.name)
         self._packages.path_for(package_filename)  # validates record + content up front
         return submit_host_job(
             self.runner,
@@ -133,6 +131,7 @@ class PackageRepoService:
             connector,
             host,
             JOB_PKG_PUSH_TO_REPO,
+            store=self._store,
             params={"package": package_filename},
             credentials=credentials,
             triggered_by=triggered_by,

@@ -9,6 +9,54 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.5.0
+
+**Jobs that can safely overlap now run together, and the rest are refused.**
+The runner ran at most two jobs at once, whatever they were, and the only
+rule about what could overlap was one job per host. Each job now declares
+what it holds until it finishes, and a new job that collides with a pending
+or running one is refused when submitted, naming the job in the way and why:
+
+- **Same host**, as before, now for every host job. Credential bootstrap,
+  Connect to Primary and the Management API repair used to skip the check.
+- **CDT candidates.** A queued or running CDT prepare or execute holds every
+  firewall its candidates file names (a cluster's name covers its members),
+  so no other job can start on them. Candidates can't be edited while
+  either job is queued or running.
+- **One reboot per cluster.** Installs and uninstalls on two members of the
+  same cluster are refused, as are two on management servers in the same
+  environment, so an HA pair never goes down together. A CDT execute counts
+  as a reboot for its candidates' clusters. Members whose cluster discovery
+  hasn't named yet are treated as one cluster.
+- **The primary's Management API.** Package pushes to the repository,
+  Connect to Primary and credential bootstrap can share it; the API repair
+  (which restarts it) and an install or uninstall on the primary need it to
+  themselves.
+
+These refuse rather than queue because nothing yet checks that a cluster
+peer came back healthy before the next one goes down. Jobs that don't
+conflict run in parallel, up to 8 at once, with at most 3 package transfers
+(imports, Spark image transfers, CDT stage, repository pushes) and at most
+`max_concurrent_firewalls` installs. A job over a limit stays pending, its
+Jobs-tab output saying what it is waiting for, and doesn't hold up the jobs
+queued behind it. The check and the insert are one transaction, so two
+requests racing for the same host can no longer both be accepted. Refusals
+return HTTP 409 instead of 400. Schema migration v32 adds the jobs table's
+`locks` column; a job queued before the upgrade keeps blocking its host.
+
+**Fixed: a finished job could stay "running" in the Jobs tab.** The table was
+only re-rendered while a job was pending or running, so when the last active
+job finished, the tick that saw it finish skipped the reload and its row kept
+the old status until something else (such as opening its log) reloaded it.
+The table now also reloads on any tick where a job's status changed.
+
+**Fixed: a long package filename overflowed the install confirmation.** The
+filename was part of the dialog's title, so a typical Jumbo bundle name ran
+past the card and pushed the close button out. The install and package-delete
+confirmations now say "Install on *host*?" / "Delete package?" and show the
+filename in its own box that wraps at any character, and every modal title
+now wraps instead of overflowing.
+
 ## v1.4.3
 
 **A queued job starts as soon as a slot is free.** The runner allows two jobs

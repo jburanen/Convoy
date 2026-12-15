@@ -99,6 +99,11 @@ class JobError(OrchestratorError):
     """A background job could not be submitted or managed."""
 
 
+class JobConflictError(JobError):
+    """A job was refused because it conflicts with one already pending or
+    running (same host, same cluster, the primary's Management API...)."""
+
+
 class PackageError(OrchestratorError):
     """Package store failure: bad upload, checksum mismatch, or missing file."""
 

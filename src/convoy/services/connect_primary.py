@@ -174,6 +174,7 @@ class PrimaryConnectService:
             connector,
             host,
             JOB_CONNECT_PRIMARY,
+            store=self._store,
             params={
                 "username": ssh_user,
                 "is_mds": is_mds,

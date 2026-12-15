@@ -918,16 +918,6 @@ def test_detect_preserves_installable_across_refresh(
     assert cached.installable == [IMG]
 
 
-def test_ensure_host_free_shared_with_cpuse_still_works(store: Store) -> None:
-    """Regression guard for the ensure_host_free extraction (moved from
-    PatchingService to services.common) — importable and callable the same
-    way from either service."""
-    from convoy.services.common import ensure_host_free
-
-    store.insert_environment("default", credential_storage_enabled=True)
-    ensure_host_free(store, "default", "anything")  # no jobs yet — must not raise
-
-
 # -- install filename safety (security) -------------------------------------------
 #
 # _run_upgrade interpolates the staged path into

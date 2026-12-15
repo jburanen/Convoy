@@ -1581,3 +1581,48 @@ def test_on_box_package_files_without_a_bash_capable_client() -> None:
     from convoy.services.patching import _on_box_package_files
 
     assert _on_box_package_files(object(), _Ctx()) == []
+
+
+# -- cluster-aware refusal (concurrency.py R3) -------------------------------------
+
+
+def _add_cluster_members(store: Store, inventory: Inventory, cluster: str | None) -> None:
+    from convoy.store import FirewallRow
+
+    for i, name in enumerate(("fw-c1", "fw-c2")):
+        inventory.sites[0].hosts.append(
+            Host(name=name, address=f"192.0.2.4{i}", role=Role.CLUSTER_MEMBER)
+        )
+        _assign(store, inventory, name)
+        store.upsert_firewall(
+            FirewallRow(
+                environment="default", name=name, address=f"192.0.2.4{i}", role="cluster_member"
+            )
+        )
+        store.set_firewall_cluster_name("default", name, cluster)
+
+
+def test_install_refused_while_a_cluster_peer_installs(
+    service: PatchingService, store: Store, inventory: Inventory
+) -> None:
+    from convoy.errors import JobConflictError
+
+    _add_cluster_members(store, inventory, "Cluster-C")
+    service.submit_install("default", "fw-c1", "Pkg", confirmed=True)
+    with pytest.raises(JobConflictError, match="same cluster"):
+        service.submit_install("default", "fw-c2", "Pkg", confirmed=True)
+    with pytest.raises(JobConflictError, match="same cluster"):
+        service.submit_uninstall("default", "fw-c2", "Pkg", confirmed=True)
+    # Importing onto the peer doesn't reboot anything, so it may overlap.
+    service.submit_import("default", "fw-c2", PKG)
+
+
+def test_install_refused_on_two_management_servers_at_once(
+    service: PatchingService, store: Store, inventory: Inventory
+) -> None:
+    from convoy.errors import JobConflictError
+
+    _assign(store, inventory, "mgmt-02")
+    service.submit_install("default", "mgmt-01", "Pkg", confirmed=True)
+    with pytest.raises(JobConflictError, match="management server"):
+        service.submit_install("default", "mgmt-02", "Pkg", confirmed=True)

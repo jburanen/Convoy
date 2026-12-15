@@ -1223,7 +1223,7 @@ def test_jobs_facets_and_filters(client: TestClient) -> None:
     _add_ssh_credential(client)
     _upload_package(client)
     # Sequential — a second job for the same host is now rejected while one
-    # is still pending/running (see PatchingService._ensure_host_free).
+    # is still pending/running (see concurrency.py's host locks).
     import_job = client.post(
         "/api/env/default/servers/mgmt-01/import", json={"package": "jhf.tgz"}
     ).json()

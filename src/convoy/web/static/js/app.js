@@ -235,13 +235,19 @@ function toast(message, kind = "info") {
 let _confirmResolve = null;
 let _confirmReturnFocus = null;
 
-function confirmDialog({ title, message, confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false }) {
+// `subject` is the thing being acted on (e.g. a package filename): shown in
+// its own wrapping monospace box under the title, so the title stays short
+// however long the name is.
+function confirmDialog({ title, subject = "", message, confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false }) {
   // A second request while one is open (shouldn't happen, the modal blocks
   // the page) cancels the first rather than leaving its caller hanging.
   if (_confirmResolve) closeConfirmDialog(false);
   const modal = document.getElementById("confirm-modal");
   const ok = document.getElementById("confirm-modal-ok");
   document.getElementById("confirm-modal-title").textContent = title;
+  const subjectEl = document.getElementById("confirm-modal-subject");
+  subjectEl.textContent = subject;
+  subjectEl.classList.toggle("hidden", !subject);
   document.getElementById("confirm-modal-message").textContent = message;
   ok.textContent = confirmLabel;
   document.getElementById("confirm-modal-cancel").textContent = cancelLabel;
@@ -2551,11 +2557,11 @@ function updateServersInfoControls(provisioned) {
 }
 
 // host name -> "pending" | "running", for hosts (management servers and
-// firewalls alike) with a job already in flight. The server also rejects a
-// new cpuse.import/import_cloud/install for a busy host (see
-// PatchingService._ensure_host_free) — this is the UI side: swap that row's
-// selection checkbox for a status glyph and disable its Install control so
-// the operator isn't invited to start a second job that would just fail.
+// firewalls alike) with a job already in flight. The server also rejects any
+// new job for a busy host (see concurrency.py's host locks) — this is the UI
+// side: swap that row's selection checkbox for a status glyph and disable its
+// Install control so the operator isn't invited to start a second job that
+// would just fail.
 let activeJobTargets = new Map();
 // JSON fingerprint of the map above, so pollJobs() only pays for a table
 // reload when the active set actually changed, not on every 2.5s tick.
@@ -3109,7 +3115,8 @@ async function installPackage(name, row) {
   const verifyFirst = !row.querySelector(".skip-verify").checked;
   // Installs can REBOOT the management server — always confirm explicitly.
   const sure = await confirmDialog({
-    title: `Install ${packageId} on ${name}?`,
+    title: `Install on ${name}?`,
+    subject: packageId,
     message:
       (verifyFirst ? "" : "Skipping `installer verify`, installing directly.\n\n") +
       "This may reboot the management server when it completes. " +
@@ -3972,7 +3979,8 @@ async function installFirewallPackage(name, row) {
   }
   // Installs can REBOOT the firewall — always confirm explicitly.
   const sure = await confirmDialog({
-    title: `Install ${packageId} on ${name}?`,
+    title: `Install on ${name}?`,
+    subject: packageId,
     message:
       (!isSpark && !verifyFirst ? "Skipping `installer verify`, installing directly.\n\n" : "") +
       "This may reboot the firewall when it completes. " +
@@ -5247,7 +5255,8 @@ async function loadPackages() {
     // Delete likewise executes immediately — see the comment above.
     row.querySelector(".btn-delete").addEventListener("click", async () => {
       if (!await confirmDialog({
-        title: `Delete package ${pkg.filename}?`,
+        title: "Delete package?",
+        subject: pkg.filename,
         message: "This removes it from this tool's package store.",
         confirmLabel: "Delete package",
         danger: true,
@@ -6216,8 +6225,10 @@ async function pollJobs() {
     let reloadPackages = false;
     let reloadCredentials = false;
     let reloadProv = false;
+    let statusChanged = false;
     for (const job of jobs) {
       const prev = lastJobStatus.get(job.id);
+      if (prev !== job.status) statusChanged = true;
       const justFinished =
         (prev === "pending" || prev === "running") && TERMINAL_JOB_STATUSES.includes(job.status);
       if (justFinished && STATE_REFRESH_JOB_KINDS.includes(job.kind)) {
@@ -6245,8 +6256,11 @@ async function pollJobs() {
     );
     if (activePush.length || pkgPushProgress.size) await refreshPushProgress(activePush);
 
+    // Also reload on the tick a job changes status: when the last active job
+    // finishes, nothing is active any more, and without this its row stayed
+    // on "running" until something else (e.g. opening its log) reloaded it.
     const active = jobs.some((j) => j.status === "pending" || j.status === "running");
-    if (active || openJobLogs.size) await loadJobs();
+    if (active || statusChanged || openJobLogs.size) await loadJobs();
     // Any job starting/finishing for a server or firewall can change which
     // rows are blocked (see markRowIfJobActive) — not just import jobs — so
     // this is checked independently of reloadServers above.

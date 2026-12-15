@@ -26,16 +26,17 @@ import time
 from pathlib import Path
 
 from ..cdt import CDT, CandidatesFile, build_config_xml
+from ..concurrency import HostFacts
 from ..cpuse import DEFAULT_STAGING_DIR
 from ..credentials import CredentialBundle, JobCredentialVault
 from ..errors import CDTError, JobError, TransportError
 from ..jobs import JobCancelled, JobContext, JobRunner
 from ..packages import PackageStore
-from ..store import JobRecord, Store
+from ..store import JobRecord, JobStatus, Store
 from .common import (
     EnvironmentRegistry,
     Transport,
-    ensure_host_free,
+    fleet_facts,
     job_run_credentials,
     submit_host_job,
 )
@@ -65,10 +66,9 @@ class CDTService:
         self.registry = registry
         self._packages = packages
         self._vault = vault
-        # Needed only to answer "is this host already busy?" — see
-        # ensure_host_free. CDT drives a whole fleet from one management
-        # server, so overlapping jobs there are the worst kind: a stage
-        # rewriting the shared candidates CSV under a running execute.
+        # For job locks (concurrency.py): every CDT job holds its management
+        # server, so a stage can never rewrite the shared candidates CSV under
+        # a running execute, and prepare/execute also hold each candidate.
         self._store = store
         self._staging_dir = staging_dir
         self._poll_interval = poll_interval
@@ -105,7 +105,22 @@ class CDTService:
         credentials: CredentialBundle | None = None,
     ) -> int:
         """Push an edited candidates CSV back. Returns the row count. Refused
-        while CDT is running — changing targets mid-deployment is never OK."""
+        while CDT is running — changing targets mid-deployment is never OK —
+        and while a prepare/execute job is queued or running here: those lock
+        the firewalls the file named when they were submitted, so an edit
+        now would let CDT reach firewalls no lock covers."""
+        active = self._store.list_jobs(
+            kinds=[JOB_CDT_PREPARE, JOB_CDT_EXECUTE],
+            targets=[host_name],
+            environments=[environment],
+            statuses=[JobStatus.PENDING, JobStatus.RUNNING],
+            limit=1,
+        )
+        if active:
+            raise CDTError(
+                f"a {active[0].kind} job is {active[0].status.value} on {host_name!r} — "
+                "refusing to change candidates until it finishes"
+            )
         with self._query_session(environment, host_name, credentials) as s:
             if s.cdt.status().running:
                 raise CDTError("CDT is currently running — refusing to change candidates")
@@ -125,7 +140,6 @@ class CDTService:
     ) -> JobRecord:
         connector = self.registry.get(environment)
         host = connector.mgmt_host(host_name)
-        ensure_host_free(self._store, environment, host_name)
         self._packages.path_for(package_filename)  # validates record + content
         return submit_host_job(
             self.runner,
@@ -133,6 +147,7 @@ class CDTService:
             connector,
             host,
             JOB_CDT_STAGE,
+            store=self._store,
             params={"package": package_filename},
             credentials=credentials,
             triggered_by=triggered_by,
@@ -149,13 +164,13 @@ class CDTService:
     ) -> JobRecord:
         connector = self.registry.get(environment)
         host = connector.mgmt_host(host_name)
-        ensure_host_free(self._store, environment, host_name)
         return submit_host_job(
             self.runner,
             self._vault,
             connector,
             host,
             JOB_CDT_GENERATE,
+            store=self._store,
             credentials=credentials,
             triggered_by=triggered_by,
             require_expert=True,  # CDT itself is bash-native (Expert mode, uid 0)
@@ -172,13 +187,14 @@ class CDTService:
     ) -> JobRecord:
         connector = self.registry.get(environment)
         host = connector.mgmt_host(host_name)
-        ensure_host_free(self._store, environment, host_name)
         return submit_host_job(
             self.runner,
             self._vault,
             connector,
             host,
             JOB_CDT_PREPARE,
+            store=self._store,
+            fleet=self._fleet(environment, host_name, credentials),
             params={"extended": extended},
             credentials=credentials,
             triggered_by=triggered_by,
@@ -203,13 +219,14 @@ class CDTService:
             )
         connector = self.registry.get(environment)
         host = connector.mgmt_host(host_name)
-        ensure_host_free(self._store, environment, host_name)
         return submit_host_job(
             self.runner,
             self._vault,
             connector,
             host,
             JOB_CDT_EXECUTE,
+            store=self._store,
+            fleet=self._fleet(environment, host_name, credentials),
             credentials=credentials,
             triggered_by=triggered_by,
             require_expert=True,  # CDT itself is bash-native (Expert mode, uid 0)
@@ -310,6 +327,17 @@ class CDTService:
             ctx.log(f"CDT execute finished: {final.brief or 'no status text'}")
 
     # -- plumbing --------------------------------------------------------------------
+
+    def _fleet(
+        self, environment: str, host_name: str, credentials: CredentialBundle | None
+    ) -> list[HostFacts]:
+        """The firewalls the candidates file names, for prepare/execute to
+        lock. Matched by any cell equal to a firewall or cluster name: CDT's
+        columns vary across versions, and locking a firewall too many is safe
+        where missing one is not."""
+        candidates = self.get_candidates(environment, host_name, credentials=credentials)
+        cells = (cell for row in candidates.rows for cell in row)
+        return fleet_facts(self._store, environment, cells)
 
     def _query_session(
         self, environment: str, host_name: str, credentials: CredentialBundle | None

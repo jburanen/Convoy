@@ -95,7 +95,6 @@ from .common import (
     HostConnector,
     ProgressReporter,
     Transport,
-    ensure_host_free,
     format_bytes,
     job_run_credentials,
     remote_free_bytes,
@@ -416,13 +415,13 @@ class SparkPatchingService:
         never touches device state, so it's safe to run repeatedly."""
         connector = self.registry.get(environment)
         host = connector.spark_firewall_host(host_name)
-        ensure_host_free(self._store, environment, host_name)
         return submit_host_job(
             self.runner,
             self._vault,
             connector,
             host,
             JOB_TEST_CREDENTIALS,
+            store=self._store,
             credentials=credentials,
             triggered_by=triggered_by,
             require_expert=True,
@@ -449,7 +448,6 @@ class SparkPatchingService:
             )
         connector = self.registry.get(environment)
         host = connector.spark_firewall_host(host_name)
-        ensure_host_free(self._store, environment, host_name)
         self._packages.path_for(package_filename)  # validates record + content file
         return submit_host_job(
             self.runner,
@@ -457,6 +455,7 @@ class SparkPatchingService:
             connector,
             host,
             JOB_TRANSFER,
+            store=self._store,
             params={"package": package_filename},
             credentials=credentials,
             triggered_by=triggered_by,
@@ -494,7 +493,6 @@ class SparkPatchingService:
             )
         connector = self.registry.get(environment)
         host = connector.spark_firewall_host(host_name)
-        ensure_host_free(self._store, environment, host_name)
         # The .img test above is a *kind* check, not a safety check. Without
         # this the filename reaches _run_upgrade's expert-mode (root) shell
         # command as-is, and neither the .img suffix nor the build-number
@@ -510,6 +508,7 @@ class SparkPatchingService:
             connector,
             host,
             JOB_INSTALL,
+            store=self._store,
             params={"package": package_filename},
             credentials=credentials,
             triggered_by=triggered_by,

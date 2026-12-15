@@ -42,6 +42,7 @@ import asyncio
 import shlex
 import threading
 
+from ..concurrency import HostFacts, plan_locks
 from ..credentials import Credential, CredentialBundle, CredentialKind, JobCredentialVault
 from ..errors import JobError, ProvisioningError
 from ..inventory import Host, Role
@@ -49,7 +50,7 @@ from ..jobs import JobContext, JobRunner
 from ..reporting import get_logger
 from ..store import JobRecord, Store, new_id
 from ..transport.ssh import CommandResult, GaiaShell, run_breaking_config_lock
-from .common import EnvironmentRegistry, ensure_host_free
+from .common import EnvironmentRegistry
 from .provisioning import REDACTED_HASH, render_gaia_user_commands
 
 logger = get_logger(__name__)
@@ -144,9 +145,18 @@ class MgmtBootstrapService:
         commands = render_gaia_user_commands(account_username, account_password)
         secret = _password_hash(commands)
         # The job targets the typed address (the server may not be in the
-        # inventory yet), so this is also what keeps two bootstraps — or a
-        # bootstrap and any other job naming the same address — off one box.
-        ensure_host_free(self._store, environment, address)
+        # inventory yet), so it locks that address — keeping two bootstraps
+        # off one box — and the name of any server already recorded at it, so
+        # it can't overlap that server's other jobs either.
+        aliases = [
+            h.name
+            for site in connector.inventory.sites
+            for h in site.hosts
+            if h.address.strip().lower() == address.lower()
+        ]
+        locks = plan_locks(
+            JOB_BOOTSTRAP_MGMT, environment, HostFacts(name=address, is_mgmt=True), aliases=aliases
+        )
 
         login: CredentialBundle = {
             CredentialKind.SSH_PASSWORD: Credential(
@@ -170,6 +180,7 @@ class MgmtBootstrapService:
                 environment=environment,
                 job_id=job_id,
                 triggered_by=triggered_by,
+                locks=locks,
             )
         except Exception:
             self._vault.discard(job_id)

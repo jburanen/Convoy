@@ -55,6 +55,7 @@ from collections.abc import Callable
 from types import TracebackType
 from typing import Any, Protocol
 
+from ..concurrency import HostFacts, plan_locks
 from ..credentials import CredentialKind
 from ..errors import CredentialError, InventoryError, TransportError
 from ..inventory import Host, Role
@@ -278,6 +279,9 @@ class FirewallBootstrapService:
             target=name,
             environment=environment,
             triggered_by=triggered_by,
+            # The firewall it adds a user on, plus a share of the primary's
+            # Management API, which runs the script there.
+            locks=plan_locks(JOB_BOOTSTRAP_CREDENTIALS, environment, HostFacts(name=name)),
         )
 
     # -- job handler --------------------------------------------------------------
