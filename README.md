@@ -71,6 +71,22 @@ docker compose up -d
 
 Your `CONVOY_MASTER_KEY` already lives in `.env` from the step above; add **`CONVOY_LDAP_*`** settings (see [.env.example](.env.example) for the full list of vars) to authenticate against your directory instead of the single built-in account. Note that every member of `CONVOY_LDAP_REQUIRED_GROUP` gets full destructive authority over every environment — there are no roles — so scope that group accordingly.
 
+To serve HTTPS directly from the container (skip this if a reverse proxy terminates TLS, and set `CONVOY_SESSION_COOKIE_SECURE=true` in `.env` instead), put a PEM certificate chain and its unencrypted private key in a `certs` folder next to `docker-compose.yml`, readable by the container's user (uid 1001):
+
+```bash
+mkdir certs && cp /path/to/fullchain.pem /path/to/privkey.pem certs/
+sudo chown 1001:1001 certs/*.pem && sudo chmod 600 certs/privkey.pem
+```
+
+Mount the folder by adding `- ./certs:/certs:ro` under `volumes:` in `docker-compose.yml`, then set both paths in `.env` and run `docker compose up -d`:
+
+```bash
+CONVOY_SSL_CERTFILE=/certs/fullchain.pem
+CONVOY_SSL_KEYFILE=/certs/privkey.pem
+```
+
+The UI is then served on **https://your-host:8080**; the session cookie is marked `Secure` automatically.
+
 ### Hosting Behind a Reverse Proxy
 
 Hotfix and upgrade packages are often 2 GB or larger. nginx rejects request bodies over 1 MB by default (`413 Request Entity Too Large`), so raise that limit in the server/location block that proxies to Convoy:
