@@ -103,6 +103,10 @@ class JobRunner:
         self._max_concurrent = max_concurrent
         self._handlers: dict[str, Handler] = {}
         self._wake = asyncio.Event()
+        # The loop the runner is driven on, recorded when it starts. submit()
+        # is mostly called from FastAPI's worker threads (sync routes), and an
+        # asyncio.Event must only be set from its own loop's thread.
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._stopping = False
         # Called with the job id after every job reaches a terminal state, for
         # any status. Used to purge in-memory job credentials; must not raise.
@@ -154,7 +158,7 @@ class JobRunner:
             fields["id"] = job_id
         job = JobRecord(**fields)
         self._store.insert_job(job)
-        self._wake.set()
+        self._notify()
         logger.info(
             "job submitted", job_id=job.id, kind=kind, target=target, environment=environment
         )
@@ -165,10 +169,38 @@ class JobRunner:
         self._store.request_cancel(job_id)
         logger.info("job cancel requested", job_id=job_id)
 
-    async def run_until_idle(self) -> None:
-        """Process jobs until none are pending or running. For tests and CLI runs."""
+    def _notify(self) -> None:
+        """Wake the runner from any thread."""
+        loop = self._loop
+        if loop is None:
+            self._wake.set()  # not started yet: it claims on its first pass anyway
+            return
+        try:
+            on_loop = asyncio.get_running_loop() is loop
+        except RuntimeError:
+            on_loop = False
+        if on_loop:
+            self._wake.set()
+        else:
+            # Closed loop (runner already shut down): the job stays PENDING
+            # for the next start, so there is nothing to wake.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(self._wake.set)
+
+    async def run_until_idle(self, poll_interval: float = 1.0) -> None:
+        """Process jobs until none are pending or running. For tests and CLI runs.
+
+        A free slot is refilled as soon as a job is submitted, not only when a
+        running job finishes: the wait below also wakes on submit(), and
+        re-polls every ``poll_interval`` as a backstop. Waiting on running
+        jobs alone left a second slot idle for the whole length of the first
+        job (a 2 GB import held a queued install on another host in PENDING)."""
+        self._loop = asyncio.get_running_loop()
         tasks: set[asyncio.Task[None]] = set()
         while True:
+            # Cleared before claiming, so a submit landing mid-claim still
+            # wakes the wait below rather than being lost.
+            self._wake.clear()
             while len(tasks) < self._max_concurrent:
                 job = self._store.claim_next_pending()
                 if job is None:
@@ -176,7 +208,20 @@ class JobRunner:
                 tasks.add(asyncio.create_task(self._run(job)))
             if not tasks:
                 return
-            done, tasks = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            waiting: set[asyncio.Future[Any]] = set(tasks)
+            woken: asyncio.Task[bool] | None = None
+            if len(tasks) < self._max_concurrent:
+                woken = asyncio.create_task(self._wake.wait())
+                waiting.add(woken)
+            finished, _ = await asyncio.wait(
+                waiting,
+                timeout=poll_interval if woken is not None else None,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if woken is not None:
+                woken.cancel()
+            done = {task for task in tasks if task in finished}
+            tasks -= done
             # Retrieve every completed task's result. _run catches broadly, but
             # an exception from the terminal-status write ITSELF (a StoreError
             # on a full disk, say) escapes it — and an un-retrieved task
@@ -191,8 +236,9 @@ class JobRunner:
         """Long-running loop for the web app. Polls as well as waking on submit,
         since submits may come from other threads (sync FastAPI routes)."""
         self._stopping = False
+        self._loop = asyncio.get_running_loop()
         while not self._stopping:
-            await self.run_until_idle()
+            await self.run_until_idle(poll_interval)
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), timeout=poll_interval)
             self._wake.clear()
@@ -200,7 +246,7 @@ class JobRunner:
     def stop(self) -> None:
         """Ask ``serve`` to exit after the current drain finishes."""
         self._stopping = True
-        self._wake.set()
+        self._notify()
 
     async def _run(self, job: JobRecord) -> None:
         ctx = JobContext(self._store, job)

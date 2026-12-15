@@ -9,6 +9,16 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.4.3
+
+**A queued job starts as soon as a slot is free.** The runner allows two jobs
+at once, but it only looked for new work when a running job finished. A job
+submitted while another was running sat in PENDING for the whole length of
+that job, even with the second slot free: an install on one host waited out a
+multi-GB import on another. The runner now wakes as soon as a job is
+submitted, including from the web app's worker threads, and still re-polls
+every second as a backstop. Which jobs may run together is unchanged.
+
 ## v1.4.2
 
 **A package upload refused by a reverse proxy now says so.** nginx rejects

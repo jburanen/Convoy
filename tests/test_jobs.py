@@ -198,3 +198,55 @@ def test_serve_processes_and_stops(store: Store, runner: JobRunner) -> None:
 def test_max_concurrent_validated(store: Store) -> None:
     with pytest.raises(JobError):
         JobRunner(store, max_concurrent=0)
+
+
+def _blocker_and_releaser(runner: JobRunner) -> asyncio.Event:
+    """Register a "slow" job that holds its slot until a "fast" job runs. The
+    fast job can only run if the runner fills the second slot while slow is
+    still running — otherwise the two deadlock and the test times out."""
+    release = asyncio.Event()
+
+    async def slow(ctx: JobContext) -> None:
+        await release.wait()
+
+    async def fast(ctx: JobContext) -> None:
+        release.set()
+
+    runner.register("slow", slow)
+    runner.register("fast", fast)
+    return release
+
+
+def test_job_submitted_while_another_runs_fills_the_free_slot(
+    store: Store, runner: JobRunner
+) -> None:
+    async def scenario() -> None:
+        _blocker_and_releaser(runner)
+        runner.submit("slow", target="a")
+        # Long poll interval: only the submit wake-up can start "fast" in time.
+        drain = asyncio.create_task(runner.run_until_idle(poll_interval=30))
+        await asyncio.sleep(0.05)  # "slow" is now running alone
+        runner.submit("fast", target="b")
+        await asyncio.wait_for(drain, timeout=5)
+
+    asyncio.run(scenario())
+    assert {j.status for j in store.list_jobs()} == {JobStatus.SUCCEEDED}
+
+
+def test_submit_from_another_thread_wakes_the_runner(store: Store, runner: JobRunner) -> None:
+    async def scenario() -> None:
+        _blocker_and_releaser(runner)
+        serve = asyncio.create_task(runner.serve(poll_interval=30))
+        runner.submit("slow", target="a")
+        await asyncio.sleep(0.05)
+        # As a sync FastAPI route would: from a worker thread, not the loop.
+        await asyncio.to_thread(runner.submit, "fast", target="b")
+        for _ in range(100):
+            if all(j.status is JobStatus.SUCCEEDED for j in store.list_jobs()):
+                break
+            await asyncio.sleep(0.05)
+        runner.stop()
+        await asyncio.wait_for(serve, timeout=5)
+
+    asyncio.run(scenario())
+    assert {j.status for j in store.list_jobs()} == {JobStatus.SUCCEEDED}
