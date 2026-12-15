@@ -1555,9 +1555,11 @@
       </label>
     </td>
     <td class="pkg-actions" rowspan="2">
+      <!-- Delete first: every package has it, so it stays aligned down the
+           column whether or not Upload to Mgmt is offered. -->
+      <button class="btn-delete small danger">Delete</button>
       <button class="btn-push-repo small" title="Upload to the current environment's primary management server's package repository">Upload to Mgmt</button>
       <span class="pkg-push-progress muted hidden"></span>
-      <button class="btn-delete small danger">Delete</button>
     </td>
   </tr>
 </template>

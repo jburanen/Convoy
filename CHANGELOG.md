@@ -9,6 +9,12 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.7
+
+**Delete comes first in the Packages tab's actions.** Every package has a
+Delete button, but CPUSE agent packages have no Upload to Mgmt, so Delete now
+sits on the left and lines up down the column for every package type.
+
 ## v1.6.6
 
 **Fixed: a successful CPUSE agent update could be marked failed.** On a
