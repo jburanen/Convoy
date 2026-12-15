@@ -651,3 +651,28 @@ def test_v29_database_migrates_gateway_role_rows_to_firewall(tmp_path: Path) -> 
 
     store = Store(path)
     assert [f.role for f in store.list_firewalls("corp")] == ["firewall"]
+
+
+def test_v32_database_renames_agent_upgrade_jobs_to_daupgrade(tmp_path: Path) -> None:
+    import sqlite3
+
+    path = tmp_path / "orch.db"
+    conn = sqlite3.connect(path)
+    for script in _MIGRATIONS[:32]:
+        conn.executescript(script)
+    conn.execute("PRAGMA user_version = 32")
+    conn.execute(
+        "INSERT INTO jobs (id, kind, target, params, status, created_at) "
+        "VALUES ('j1', 'cpuse.agent_upgrade', 'fw-01', '{}', 'succeeded', "
+        "'2026-12-15T00:00:00Z')"
+    )
+    conn.execute(
+        "INSERT INTO jobs (id, kind, target, params, status, created_at) "
+        "VALUES ('j2', 'cpuse.import', 'fw-01', '{}', 'succeeded', '2026-12-15T00:00:00Z')"
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    assert store.get_job("j1").kind == "cpuse.daupgrade"
+    assert store.get_job("j2").kind == "cpuse.import"

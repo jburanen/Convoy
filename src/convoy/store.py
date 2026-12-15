@@ -649,6 +649,12 @@ _MIGRATIONS: tuple[str, ...] = (
     """
     ALTER TABLE jobs ADD COLUMN locks TEXT NOT NULL DEFAULT '[]';
     """,
+    # v33: the Deployment Agent upgrade job kind was renamed from
+    # cpuse.agent_upgrade (v1.6.0-v1.6.1) to cpuse.daupgrade; carry jobs
+    # already recorded under the old name over, so filters and history agree.
+    """
+    UPDATE jobs SET kind = 'cpuse.daupgrade' WHERE kind = 'cpuse.agent_upgrade';
+    """,
 )
 
 

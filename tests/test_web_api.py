@@ -2099,7 +2099,7 @@ def test_agent_package_shows_its_build_and_upgrades_through_the_api(
         json={"package": "DeploymentAgent_000002885_1.tgz"},
     )
     assert resp.status_code == 202, resp.text
-    assert resp.json()["kind"] == "cpuse.agent_upgrade"
+    assert resp.json()["kind"] == "cpuse.daupgrade"
     job = _wait_for_job(client, resp.json()["id"])
     assert job["status"] == "succeeded", job["error"]
     assert transport.puts == []

@@ -75,7 +75,7 @@ JOB_CLASSES: Mapping[str, JobClass] = {
     "pkgs.push_to_repo": JobClass.TRANSFER,
     # Uploads a (small) Deployment Agent package; restarts CPUSE but never
     # reboots, so the host lock alone covers it — no reboot group.
-    "cpuse.agent_upgrade": JobClass.TRANSFER,
+    "cpuse.daupgrade": JobClass.TRANSFER,
     "cpuse.install": JobClass.REBOOT,
     "cpuse.uninstall": JobClass.REBOOT,
     "spark.install": JobClass.REBOOT,

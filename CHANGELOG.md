@@ -9,6 +9,18 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.2
+
+**Fixed: the CPUSE agent update refused current agent packages.** It required
+the RPM name `CPda-00-00.i386.rpm` that sk92449 gives, but current packages
+contain `CPda-00-00.x86_64.rpm`. Any single `CPda-*.rpm` in the package is now
+accepted and installed under its own name. A package with none, or with more
+than one, is still refused before anything is transferred.
+
+**The agent update job type is now `cpuse.daupgrade`** (it was
+`cpuse.agent_upgrade`). Jobs already recorded under the old name are renamed
+when the database is upgraded, so the Jobs tab's filters cover them too.
+
 ## v1.6.1
 
 **The CPUSE agent update is now a per-host link.** The "Upgrade the CPUSE

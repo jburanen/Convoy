@@ -8,7 +8,7 @@ deployment_agent.py for the procedure and why not ``installer agent install``):
    downgrade — sk92449 does not support installing a lower build. The same
    build is a no-op success: nothing is transferred or changed. An unreadable
    build fails closed, since the downgrade guard can't be evaluated;
-2. unpack ``CPda-00-00.i386.rpm`` from the stored tgz, locally;
+2. unpack the package's one ``CPda-*.rpm`` from the stored tgz, locally;
 3. check free space under the staging directory (3x the RPM);
 4. transfer the RPM to the host and verify its size and sha1 there;
 5. ``rpm -Uhv --force`` it — the last safe point to cancel is just before;
@@ -50,7 +50,6 @@ from pathlib import Path
 from ..cpuse import CPUSE, DEFAULT_STAGING_DIR
 from ..credentials import CredentialBundle, JobCredentialVault
 from ..deployment_agent import (
-    DA_RPM_NAME,
     da_build_from_filename,
     extract_da_rpm,
     parse_agent_build,
@@ -74,7 +73,7 @@ from .common import (
     verify_uploaded_file,
 )
 
-JOB_AGENT_UPGRADE = "cpuse.agent_upgrade"
+JOB_AGENT_UPGRADE = "cpuse.daupgrade"
 
 StateRefresher = Callable[[str, str, CredentialBundle | None], object]
 
@@ -193,8 +192,8 @@ class DeploymentAgentService:
         # Job-unique names in the shared staging directory: the job id is hex,
         # so both are safe to put on a command line unquoted or quoted.
         tag = ctx.job.id[:12]
-        remote_rpm = posixpath.join(self._staging_dir, f"convoy-da-{tag}-{DA_RPM_NAME}")
         remote_log = posixpath.join(self._staging_dir, f"convoy-da-{tag}.log")
+        remote_rpm: str | None = None  # named after the RPM, once unpacked
         staged = False
 
         try:
@@ -222,11 +221,12 @@ class DeploymentAgentService:
 
                     ctx.set_status("unpacking")
                     rpm = extract_da_rpm(local_tgz, Path(scratch))
-                    ctx.log(f"unpacked {DA_RPM_NAME} ({rpm.size} bytes) from {package}")
+                    ctx.log(f"unpacked {rpm.name} ({rpm.size} bytes) from {package}")
 
-                    self._check_disk_space(client, rpm.size, ctx)
+                    self._check_disk_space(client, rpm.size, rpm.name, ctx)
 
-                    ctx.log(f"transferring {DA_RPM_NAME} to {host.name}:{remote_rpm}")
+                    remote_rpm = posixpath.join(self._staging_dir, f"convoy-da-{tag}-{rpm.name}")
+                    ctx.log(f"transferring {rpm.name} to {host.name}:{remote_rpm}")
                     staged = True  # from here on, a partial file may exist to clean up
                     remote_size = client.put(
                         str(rpm.path), remote_rpm, progress=ProgressReporter(ctx, rpm.size)
@@ -251,7 +251,7 @@ class DeploymentAgentService:
             self._wait_for_build(connector, host, creds, target_build, ctx)
         finally:
             ctx.set_status(None)
-            if staged:
+            if staged and remote_rpm is not None:
                 self._cleanup(connector, host, creds, [remote_rpm, remote_log], ctx)
 
     # -- steps ------------------------------------------------------------------
@@ -268,13 +268,15 @@ class DeploymentAgentService:
             )
         return build
 
-    def _check_disk_space(self, client: Transport, size: int, ctx: JobContext) -> None:
+    def _check_disk_space(
+        self, client: Transport, size: int, rpm_name: str, ctx: JobContext
+    ) -> None:
         ctx.set_status("checking disk space")
         available = remote_free_bytes(client, self._staging_dir)
         required = size * _DISK_MULTIPLIER
         if available < required:
             raise PreCheckError(
-                f"not enough free space on {self._staging_dir} for {DA_RPM_NAME}: "
+                f"not enough free space on {self._staging_dir} for {rpm_name}: "
                 f"{format_bytes(available)} available, {format_bytes(required)} required "
                 f"({_DISK_MULTIPLIER}x the {format_bytes(size)} RPM)"
             )

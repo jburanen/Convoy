@@ -76,7 +76,8 @@ def creds(store: Store) -> CredentialStore:
 def packages(store: Store, tmp_path: Path) -> PackageStore:
     ps = PackageStore(store, tmp_path / "packages")
     # Nested, as a real package may be: matched by basename.
-    ps.add_stream(DA_PKG, io.BytesIO(make_tgz({"DA/CPda-00-00.i386.rpm": RPM_CONTENT})))
+    # The RPM name a real build-2885 package carries.
+    ps.add_stream(DA_PKG, io.BytesIO(make_tgz({"DA/CPda-00-00.x86_64.rpm": RPM_CONTENT})))
     ps.add_stream(OTHER_PKG, io.BytesIO(b"jumbo"))
     return ps
 
@@ -175,14 +176,14 @@ def test_upgrade_follows_the_sk92449_sequence(make: Make, store: Store) -> None:
     assert job.status == JobStatus.SUCCEEDED, _log(store, job)
     assert job.kind == JOB_AGENT_UPGRADE
     tag = job.id[:12]
-    remote_rpm = f"/var/log/upload/convoy-da-{tag}-CPda-00-00.i386.rpm"
+    remote_rpm = f"/var/log/upload/convoy-da-{tag}-CPda-00-00.x86_64.rpm"
     remote_log = f"/var/log/upload/convoy-da-{tag}.log"
 
     # Only the RPM travels — unpacked locally, as sk92449 step 1 says.
     assert len(transport.puts) == 1
     local, remote = transport.puts[0]
     assert remote == remote_rpm
-    assert Path(local).name == "CPda-00-00.i386.rpm"
+    assert Path(local).name == "CPda-00-00.x86_64.rpm"
 
     bash = transport.bash_commands
     assert f"rpm -Uhv --force {remote_rpm}" in bash
@@ -300,7 +301,8 @@ def test_rpm_failure_fails_the_job_and_skips_post_install(make: Make, store: Sto
     "members",
     [
         {"DA/other.rpm": b"x"},  # no CPda RPM
-        {"a/CPda-00-00.i386.rpm": b"x", "b/CPda-00-00.i386.rpm": b"y"},  # ambiguous
+        {"a/CPda-00-00.x86_64.rpm": b"x", "b/CPda-00-00.x86_64.rpm": b"y"},  # ambiguous
+        {"CPda-00-00.i386.rpm": b"x", "CPda-00-00.x86_64.rpm": b"y"},  # ambiguous
     ],
 )
 def test_package_without_exactly_one_cpda_rpm_is_refused(
@@ -311,7 +313,7 @@ def test_package_without_exactly_one_cpda_rpm_is_refused(
     transport = _transport(["Build 2417"])
     job = _run(make(transport), store, package=bad)
     assert job.status == JobStatus.FAILED
-    assert "expected exactly one CPda-00-00.i386.rpm" in (job.error or "")
+    assert "expected exactly one CPda-*.rpm" in (job.error or "")
     assert transport.puts == []
 
 

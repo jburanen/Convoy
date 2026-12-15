@@ -5804,11 +5804,11 @@ const openJobLogs = new Set(); // job ids whose progress log is expanded
 // ANY terminal status — see services/state_refresh.py and
 // watchForStateRefresh() below, which is what picks that up once it lands.
 // Keep in step with REFRESH_AFTER_JOB_KINDS there — except
-// cpuse.agent_upgrade, which refreshes its host in-job on every outcome
+// cpuse.daupgrade, which refreshes its host in-job on every outcome
 // (services/da_upgrade.py) and is listed here only for the reload on finish.
 const STATE_REFRESH_JOB_KINDS = [
   "cpuse.import", "cpuse.import_cloud", "cpuse.install", "cpuse.uninstall",
-  "cpuse.agent_upgrade", "spark.scp", "spark.install", "pkgs.push_to_repo", "prov.connect_primary",
+  "cpuse.daupgrade", "spark.scp", "spark.install", "pkgs.push_to_repo", "prov.connect_primary",
 ];
 // pkgs.* (services/pkgs_ops.py) executes immediately, so its own call sites
 // already reload the Packages table directly — this only exists as a

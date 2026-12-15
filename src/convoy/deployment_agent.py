@@ -1,14 +1,16 @@
 """CPUSE Deployment Agent (DA) packages: recognising them, unpacking them, and
 the sk92449 offline-install commands.
 
-Check Point ships the Gaia Deployment Agent as a ``.tgz`` wrapping
-``CPda-00-00.i386.rpm``, named for its build —
-``DeploymentAgent_000002885_1.tgz`` is build 2885. sk92449's offline install,
-which services/da_upgrade.py follows:
+Check Point ships the Gaia Deployment Agent as a ``.tgz`` wrapping one CPda
+RPM, named for its build — ``DeploymentAgent_000002885_1.tgz`` is build 2885.
+sk92449 names the RPM ``CPda-00-00.i386.rpm``; current packages carry
+``CPda-00-00.x86_64.rpm`` instead (seen on a real build-2885 package), so any
+single ``CPda-*.rpm`` is accepted. sk92449's offline install, which
+services/da_upgrade.py follows:
 
-1. unpack the tgz until you have ``CPda-00-00.i386.rpm`` (done here, locally);
+1. unpack the tgz until you have the CPda RPM (done here, locally);
 2. transfer the RPM to the Gaia machine;
-3. ``rpm -Uhv --force CPda-00-00.i386.rpm`` in expert mode;
+3. ``rpm -Uhv --force <the CPda RPM>`` in expert mode;
 4. ``killall -v clish clishd`` (they restart automatically);
 5. ``tellpm process:confd`` then ``tellpm process:confd t`` (restart confd);
 6. ``$DADIR/bin/dastart`` (start the agent).
@@ -32,7 +34,10 @@ from pathlib import Path, PurePosixPath
 
 from .errors import PackageError
 
-DA_RPM_NAME = "CPda-00-00.i386.rpm"
+# The agent RPM inside a DA package: CPda-00-00.i386.rpm (sk92449's example),
+# CPda-00-00.x86_64.rpm (current packages). Also what makes the name safe to
+# write locally and put on a remote command line.
+_DA_RPM_RE = re.compile(r"CPda-[A-Za-z0-9._-]+\.rpm")
 
 # DeploymentAgent_<zero-padded build>[_<revision>].tgz
 _DA_FILENAME_RE = re.compile(r"DeploymentAgent_(\d+)(?:_\d+)?\.tgz", re.IGNORECASE)
@@ -85,29 +90,37 @@ class ExtractedRpm:
     size: int
     sha1: str
 
+    @property
+    def name(self) -> str:
+        return self.path.name
+
 
 def extract_da_rpm(tgz: Path, dest_dir: Path) -> ExtractedRpm:
-    """sk92449 step 1: pull ``CPda-00-00.i386.rpm`` out of the package into
-    ``dest_dir``. Exactly one regular-file member with that name is required,
-    wherever it sits in the archive; it is written under that fixed name, so
-    nothing in the archive chooses a path on this side."""
+    """sk92449 step 1: pull the CPda RPM out of the package into ``dest_dir``.
+    Exactly one regular-file member whose basename matches ``CPda-*.rpm`` is
+    required, wherever it sits in the archive. Only that basename is used —
+    already checked against a safe character set — so no directory in the
+    archive chooses a path on this side."""
     try:
         with tarfile.open(tgz, "r:gz") as tf:
             members = tf.getmembers()
             matches = [
-                m for m in members if m.isfile() and PurePosixPath(m.name).name == DA_RPM_NAME
+                m
+                for m in members
+                if m.isfile() and _DA_RPM_RE.fullmatch(PurePosixPath(m.name).name)
             ]
             if len(matches) != 1:
                 rpms = [PurePosixPath(m.name).name for m in members if m.name.endswith(".rpm")]
                 raise PackageError(
-                    f"expected exactly one {DA_RPM_NAME} inside {tgz.name}, found "
+                    f"expected exactly one CPda-*.rpm inside {tgz.name}, found "
                     f"{len(matches)} (RPMs present: {', '.join(rpms) or 'none'}) — is this "
                     "really a Deployment Agent package?"
                 )
+            rpm_name = PurePosixPath(matches[0].name).name
             source = tf.extractfile(matches[0])
             if source is None:
-                raise PackageError(f"could not read {DA_RPM_NAME} from {tgz.name}")
-            out_path = dest_dir / DA_RPM_NAME
+                raise PackageError(f"could not read {rpm_name} from {tgz.name}")
+            out_path = dest_dir / rpm_name
             digest = hashlib.sha1()
             size = 0
             with source, out_path.open("wb") as out:
@@ -118,7 +131,7 @@ def extract_da_rpm(tgz: Path, dest_dir: Path) -> ExtractedRpm:
     except (tarfile.TarError, OSError, EOFError) as exc:
         raise PackageError(f"could not unpack {tgz.name}: {exc}") from exc
     if size == 0:
-        raise PackageError(f"{DA_RPM_NAME} inside {tgz.name} is empty")
+        raise PackageError(f"{out_path.name} inside {tgz.name} is empty")
     return ExtractedRpm(path=out_path, size=size, sha1=digest.hexdigest())
 
 
@@ -165,7 +178,6 @@ def parse_post_install_log(text: str) -> PostInstallResult:
 
 
 __all__ = [
-    "DA_RPM_NAME",
     "POST_INSTALL_COMMANDS",
     "POST_INSTALL_DONE",
     "ExtractedRpm",

@@ -59,7 +59,7 @@ logger = get_logger(__name__)
 # on it — refreshed on ANY terminal status, not just success (operator-directed,
 # 2026-08-28). cdt.* is deliberately absent: a CDT run acts on a fleet of
 # firewalls discovered at deploy time, none of which is the job's target host.
-# cpuse.agent_upgrade is absent too: it refreshes its target itself, in-job,
+# cpuse.daupgrade is absent too: it refreshes its target itself, in-job,
 # on every outcome (services/da_upgrade.py).
 REFRESH_AFTER_JOB_KINDS = frozenset(
     {

@@ -64,23 +64,33 @@ def _tgz(path: Path, members: dict[str, bytes]) -> Path:
     return path
 
 
-def test_extract_da_rpm_writes_the_rpm_under_its_fixed_name(tmp_path: Path) -> None:
-    tgz = _tgz(tmp_path / "da.tgz", {"x/y/CPda-00-00.i386.rpm": b"rpm-bytes", "readme": b"r"})
+@pytest.mark.parametrize("rpm_name", ["CPda-00-00.x86_64.rpm", "CPda-00-00.i386.rpm"])
+def test_extract_da_rpm_keeps_the_rpms_own_name(tmp_path: Path, rpm_name: str) -> None:
+    tgz = _tgz(tmp_path / "da.tgz", {f"x/y/{rpm_name}": b"rpm-bytes", "readme": b"r"})
     out = tmp_path / "out"
     out.mkdir()
     rpm = extract_da_rpm(tgz, out)
-    assert rpm.path == out / "CPda-00-00.i386.rpm"
+    assert rpm.path == out / rpm_name
+    assert rpm.name == rpm_name
     assert rpm.path.read_bytes() == b"rpm-bytes"
     assert rpm.size == 9
-    assert [p.name for p in out.iterdir()] == ["CPda-00-00.i386.rpm"]
+    assert [p.name for p in out.iterdir()] == [rpm_name]
 
 
 def test_extract_da_rpm_ignores_archive_paths(tmp_path: Path) -> None:
     # A traversal-shaped member name still lands in dest_dir, never outside.
-    tgz = _tgz(tmp_path / "da.tgz", {"../../CPda-00-00.i386.rpm": b"rpm"})
+    tgz = _tgz(tmp_path / "da.tgz", {"../../CPda-00-00.x86_64.rpm": b"rpm"})
     out = tmp_path / "out"
     out.mkdir()
     assert extract_da_rpm(tgz, out).path.parent == out
+
+
+def test_extract_da_rpm_refuses_an_unsafe_rpm_name(tmp_path: Path) -> None:
+    # The name reaches a remote root shell: anything outside the safe set is
+    # simply not a CPda RPM.
+    tgz = _tgz(tmp_path / "da.tgz", {"CPda-00 00;reboot.rpm": b"rpm"})
+    with pytest.raises(PackageError, match="expected exactly one CPda-"):
+        extract_da_rpm(tgz, tmp_path)
 
 
 def test_extract_da_rpm_refuses_a_non_archive(tmp_path: Path) -> None:
