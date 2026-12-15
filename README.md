@@ -143,8 +143,6 @@ These gates define the major version releases - the milestones may change in the
 
 #### Provisioning
 🤞 Generate password option on bootstrapping  
-🤞 Env defined as MDS should only offer to connect to a Primary MDS (as opposed to SMS or S1C)  
-🤞 Separate AD group auth per environment?   
 
 #### Packages
 🤞 If disk space check fails, parse for large folders, suggest things to clean  
@@ -166,8 +164,6 @@ These gates define the major version releases - the milestones may change in the
 🤞 Add syslog output  
 🤞 Add a download or a copy button for the install log  
 🤞 Allow import jobs to be cancelled during file copy stage - clean up partial file on target  
-✨ Affirm in a push_to_repo job output that the temp storage was cleaned up  
-✨ Improve refresh behavior to more promptly display running jobs after they start  
 ✨ Prune/mask Spark job output to only relevant lines  
 
 Shipped fixes are documented in [CHANGELOG.md](CHANGELOG.md) — an item closed here moves into that file under the version that resolves it.  
