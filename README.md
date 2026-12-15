@@ -71,6 +71,21 @@ docker compose up -d
 
 Your `CONVOY_MASTER_KEY` already lives in `.env` from the step above; add **`CONVOY_LDAP_*`** settings (see [.env.example](.env.example) for the full list of vars) to authenticate against your directory instead of the single built-in account. Note that every member of `CONVOY_LDAP_REQUIRED_GROUP` gets full destructive authority over every environment — there are no roles — so scope that group accordingly.
 
+### Hosting Behind a Reverse Proxy
+
+Hotfix and upgrade packages are often 2 GB or larger. nginx rejects request bodies over 1 MB by default (`413 Request Entity Too Large`), so raise that limit in the server/location block that proxies to Convoy:
+
+```nginx
+client_max_body_size 16g;      # match Convoy's CONVOY_MAX_UPLOAD_BYTES (16 GiB default)
+proxy_request_buffering off;   # stream uploads to Convoy instead of spooling them to nginx's disk
+proxy_http_version 1.1;
+client_body_timeout 600s;      # Convoy hashes the package before it responds
+proxy_send_timeout  600s;
+proxy_read_timeout  600s;
+```
+
+Other proxies and load balancers have equivalent body-size and timeout limits.
+
 > **FOR DEVELOPMENT DEPLOYMENTS**  
 > To run from a checkout instead, `./scripts/deploy.sh` builds the image from source via `docker-compose.dev.yml` (bind-mounting `./data`), sets `DEPLOY_UID`/`DEPLOY_GID` for you, then pulls, rebuilds and health-checks. `./scripts/deploy.sh --reset` (dev only) wipes `./data` and `.env` first — every environment, server, firewall, credential, package, and job history entry, plus every runtime setting back to its built-in default — then deploys clean. Prompts for confirmation unless you also pass `-y`/`--yes`.
 
