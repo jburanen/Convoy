@@ -342,14 +342,6 @@
             <input type="text" id="bulk-import-cloud-id" placeholder="CPUSE package identifier">
             <button type="button" id="bulk-import-cloud-btn" class="small">Import from cloud to selected</button>
           </div>
-          <!-- Deployment Agent packages (DeploymentAgent_*.tgz) are listed only
-               here, never in the import picker above: they are installed by
-               their own job (services/da_upgrade.py), not imported into CPUSE. -->
-          <div class="bulk-import-row">
-            <label class="muted" for="bulk-agent-package">Upgrade the CPUSE Deployment Agent:</label>
-            <select id="bulk-agent-package"><option value="">— agent package —</option></select>
-            <button type="button" id="bulk-agent-btn" class="small">Upgrade agent on selected</button>
-          </div>
         </div>
 
         <!-- Same divider line as the Firewalls panel's (.table-intro): the
@@ -405,14 +397,6 @@
             <label class="muted" for="fw-bulk-import-cloud-id">Or import directly from Check Point's cloud:</label>
             <input type="text" id="fw-bulk-import-cloud-id" placeholder="CPUSE package identifier">
             <button type="button" id="fw-bulk-import-cloud-btn" class="small">Import from cloud to selected</button>
-          </div>
-          <!-- Deployment Agent packages (DeploymentAgent_*.tgz) are listed only
-               here, never in the import picker above: they are installed by
-               their own job (services/da_upgrade.py), not imported into CPUSE. Spark firewalls have no CPUSE agent and are skipped. -->
-          <div class="bulk-import-row">
-            <label class="muted" for="fw-bulk-agent-package">Upgrade the CPUSE Deployment Agent:</label>
-            <select id="fw-bulk-agent-package"><option value="">— agent package —</option></select>
-            <button type="button" id="fw-bulk-agent-btn" class="small">Upgrade agent on selected</button>
           </div>
         </div>
 
@@ -1411,6 +1395,9 @@
       <span class="srv-summary"></span>
       <span class="srv-checked"></span>
       <button type="button" class="link-btn srv-refresh-link">Refresh</button>
+      <!-- Shown only when the package store holds a Deployment Agent build
+           newer than this host's (app.js renderAgentLink). -->
+      <button type="button" class="link-btn srv-agent-upgrade-link hidden">Update CPUSE Agent</button>
       <!-- Shown only when a refresh failed because the host's SSH key no longer
            matches the pinned one. Re-accepting is deliberately an explicit
            action: the same symptom is what an intercepted connection looks
@@ -1450,6 +1437,9 @@
     <td colspan="5" class="srv-agent muted"><span class="srv-summary"></span>
       <span class="srv-checked"></span>
       <button type="button" class="link-btn srv-refresh-link">Refresh</button>
+      <!-- Shown only when the package store holds a Deployment Agent build
+           newer than this host's (app.js renderAgentLink). -->
+      <button type="button" class="link-btn srv-agent-upgrade-link hidden">Update CPUSE Agent</button>
       <button type="button" class="link-btn srv-bootstrap-creds-link hidden">Bootstrap Credentials</button>
       <!-- Spark (Gaia Embedded) firewalls only — shown instead of the link
            above on an auth failure, since Spark bootstrap is display-only

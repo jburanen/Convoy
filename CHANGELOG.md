@@ -9,12 +9,44 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.1
+
+**The CPUSE agent update is now a per-host link.** The "Upgrade the CPUSE
+Deployment Agent" picker and button are gone from the Management and Firewalls
+panels. Instead, a host's status line shows an **Update CPUSE Agent** link next
+to Refresh, but only when the Packages tab holds a Deployment Agent build newer
+than the one the host last reported. The link installs the newest such build.
+When the job ends, whether it succeeded or failed, it refreshes that host's
+details with the job's own credentials, so the list is current even in
+environments that don't store credentials. Agent packages are listed on the
+Packages tab as "CPUSE Agent <build>".
+
+**Fixed: the agent update now follows sk92449's full offline procedure.**
+v1.6.0 installed the RPM and then only waited for the agent to report its new
+build. Each update now does the following:
+
+1. Unpacks `CPda-00-00.i386.rpm` from the package (it must be the only one)
+   and transfers just that file.
+2. Runs `rpm -Uhv --force` on it.
+3. Kills the clish daemons with `killall -v clish clishd`.
+4. Restarts confd with `tellpm process:confd` and `tellpm process:confd t`.
+5. Starts the agent with `$DADIR/bin/dastart`.
+
+Killing clish can end the job's own SSH session, so steps 3 to 5 run as one
+detached script that writes a log on the host. The job then reconnects, reads
+that log to record each step's exit status, and confirms the new build. The
+host's other clish sessions also restart, as sk92449 expects.
+
+**Fixed: agent packages were hidden from the CDT package picker.** In v1.6.0
+they were left out of every package picker. They're now left out only of the
+CPUSE import pickers.
+
 ## v1.6.0
 
 **Upgrade the CPUSE Deployment Agent from a stored package.** Upload a
 Deployment Agent package (for example `DeploymentAgent_000002885_1.tgz`) to
 the Packages tab. Its Package Info column shows the agent build taken from the
-filename (here, "Deployment Agent build 2885"). The Management and Firewalls
+filename (here, "CPUSE Agent 2885"). The Management and Firewalls
 panels now have an **Upgrade the CPUSE Deployment Agent** row. It upgrades the
 agent on each selected Gaia host as a tracked job, using the offline procedure
 in sk92449:

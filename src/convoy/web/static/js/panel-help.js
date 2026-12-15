@@ -87,9 +87,8 @@ const PANEL_HELP = {
         "hotfix imports from SmartConsole or CDT. It runs as a background job (large-file " +
         "transfer + server-side import) — track it on the <strong>Jobs</strong> tab.",
       "A CPUSE Deployment Agent package (<span class=\"mono\">DeploymentAgent_000002885_1.tgz</span>) " +
-        "shows its build here, read from the filename. Install it from the Management or " +
-        "Firewalls panel with <strong>Upgrade the CPUSE Deployment Agent</strong>, not the " +
-        "import picker.",
+        "shows its build here, read from the filename. Any host running an older build then " +
+        "offers <strong>Update CPUSE Agent</strong> next to its Refresh link.",
     ],
   },
   servers: {
@@ -104,10 +103,9 @@ const PANEL_HELP = {
       "succeeded), or on demand with <strong>Refresh</strong>. An automatic refresh needs a " +
       "stored credential set; environments with credential storage disabled always refresh " +
       "by hand. Assign or change a server's credential set from the <strong>Edit</strong> " +
-      "button on the Provisioning tab. <strong>Upgrade the CPUSE Deployment Agent</strong> " +
-      "installs a stored agent package on each selected server (extract, " +
-      "<span class=\"mono\">rpm -Uhv</span>, then confirm the new build) — no reboot; a host " +
-      "already on a newer build is refused.",
+      "button on the Provisioning tab. <strong>Update CPUSE Agent</strong> appears next to " +
+      "Refresh when the Packages tab holds a newer Deployment Agent build than the server " +
+      "runs; it installs the newest one (no reboot) and refreshes the server when done.",
   },
   firewalls: {
     title: "Firewalls",
@@ -125,8 +123,8 @@ const PANEL_HELP = {
       "transfer, import or install job on it (whether or not the job succeeded), or on " +
       "demand with <strong>Refresh</strong>. An automatic refresh needs a stored credential " +
       "set; environments with credential storage disabled always refresh by hand. " +
-      "<strong>Upgrade the CPUSE Deployment Agent</strong> works as on the Management tab; " +
-      "Spark firewalls have no agent and are skipped.",
+      "<strong>Update CPUSE Agent</strong> works as on the Management tab; Spark firewalls " +
+      "have no CPUSE agent and never offer it.",
   },
   cdt: {
     title: "Firewall deployment (CDT)",

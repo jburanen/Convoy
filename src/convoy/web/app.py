@@ -665,7 +665,12 @@ def create_app(
             registry=registry, packages=packages, runner=runner, vault=vault, store=store
         )
         da_service = DeploymentAgentService(
-            registry=registry, packages=packages, runner=runner, vault=vault, store=store
+            registry=registry,
+            packages=packages,
+            runner=runner,
+            vault=vault,
+            store=store,
+            refresh=lambda env, host, creds: service.detect(env, host, credentials=creds),
         )
         # No runner: package CRUD runs synchronously (services/pkgs_ops.py).
         pkgs_jobs = PackageJobService(packages=packages, store=store)

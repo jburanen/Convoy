@@ -1,41 +1,62 @@
 """Manual CPUSE Deployment Agent upgrade on a Gaia host, from a stored package.
 
 One host per job, over SSH, management servers and firewalls alike — never
-Spark (Gaia Embedded has no CPUSE). The offline procedure from sk92449,
-non-interactively (see deployment_agent.py for why not ``installer agent
-install``):
+Spark (Gaia Embedded has no CPUSE). Follows sk92449's offline install (see
+deployment_agent.py for the procedure and why not ``installer agent install``):
 
 1. read the running DA build (``show installer status build``) and refuse a
    downgrade — sk92449 does not support installing a lower build. The same
-   build is a no-op success: nothing is uploaded or changed. An unreadable
+   build is a no-op success: nothing is transferred or changed. An unreadable
    build fails closed, since the downgrade guard can't be evaluated;
-2. check free space under the staging directory (3x the package — the tgz,
-   its extracted RPM, and rpm's own working room);
-3. SFTP the tgz to the staging directory and verify size and sha1 on the host;
-4. extract it into a fresh ``mktemp -d`` directory and require exactly one RPM;
+2. unpack ``CPda-00-00.i386.rpm`` from the stored tgz, locally;
+3. check free space under the staging directory (3x the RPM);
+4. transfer the RPM to the host and verify its size and sha1 there;
 5. ``rpm -Uhv --force`` it — the last safe point to cancel is just before;
-6. poll ``show installer status build`` until the DA reports the new build
-   (the RPM's scripts restart the agent, so it is briefly unanswerable);
-7. remove the staged tgz and the extraction directory, whatever happened.
+6. launch ``killall -v clish clishd``, ``tellpm process:confd``,
+   ``tellpm process:confd t`` and ``$DADIR/bin/dastart`` as one detached
+   script with a log — killing clish can take this job's own session down
+   (deployment_agent.post_install_command), so everything after it runs on
+   fresh connections;
+7. reconnect and wait for that script's log to show it finished, logging each
+   step's exit status;
+8. poll ``show installer status build`` until the DA reports the new build —
+   the verdict on the whole job;
+9. remove the staged RPM and the script's log, whatever happened;
+10. refresh the host's detected state (agent build included), whatever
+    happened, so the UI's list is current.
 
 The DA is CPUSE's own service: upgrading it neither reboots the host nor
 touches the firewall data path, so there is no reboot-group lock and no
 confirmation flag. It does hold the host lock (concurrency.py), so it never
-overlaps a CPUSE import or install on the same box. The host's detected state
-(agent build included) is refreshed after the job by services/state_refresh.py.
+overlaps a CPUSE import or install on the same box. Restarting clish and confd
+does end other admins' clish sessions on the host — sk92449's own step.
+
+Step 10 runs inside the job, with the job's own credentials, rather than via
+services/state_refresh.py's after-job hook: that hook needs stored
+credentials, and this refresh must happen for every environment.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import posixpath
-import re
 import shlex
+import tempfile
 import time
+from collections.abc import Callable
+from pathlib import Path
 
 from ..cpuse import CPUSE, DEFAULT_STAGING_DIR
 from ..credentials import CredentialBundle, JobCredentialVault
-from ..deployment_agent import da_build_from_filename, parse_agent_build, rpm_paths
+from ..deployment_agent import (
+    DA_RPM_NAME,
+    da_build_from_filename,
+    extract_da_rpm,
+    parse_agent_build,
+    parse_post_install_log,
+    post_install_command,
+)
 from ..errors import CPUSEError, InventoryError, OrchestratorError, PackageError, PreCheckError
 from ..inventory import Host, Role
 from ..jobs import JobContext, JobRunner
@@ -55,10 +76,10 @@ from .common import (
 
 JOB_AGENT_UPGRADE = "cpuse.agent_upgrade"
 
+StateRefresher = Callable[[str, str, CredentialBundle | None], object]
+
 _DISK_MULTIPLIER = 3
-_RPM_TIMEOUT = 900.0  # seconds; the RPM is tens of MB, its scripts restart the DA
-# What mktemp may hand back, checked before it is ever put in an `rm -rf`.
-_WORKDIR_RE = re.compile(r"/[A-Za-z0-9/._-]+")
+_RPM_TIMEOUT = 900.0  # seconds
 
 
 class DeploymentAgentService:
@@ -75,6 +96,7 @@ class DeploymentAgentService:
         staging_dir: str = DEFAULT_STAGING_DIR,
         verify_attempts: int = 18,
         verify_delay: float = 10.0,
+        refresh: StateRefresher | None = None,
     ) -> None:
         self.registry = registry
         self._packages = packages
@@ -82,10 +104,15 @@ class DeploymentAgentService:
         self._vault = vault
         self._store = store
         self._staging_dir = staging_dir.rstrip("/") or "/"
-        # How long to wait for the restarted DA to answer with its new build
+        # Each wait — for the post-install script to finish, then for the
+        # restarted DA to report its new build — gets this budget
         # (18 * 10s = 3 minutes).
         self._verify_attempts = verify_attempts
         self._verify_delay = verify_delay
+        # Re-reads and caches a host's detected state: (environment, host,
+        # credentials or None to resolve from the store). PatchingService.detect
+        # in the app; None leaves the cache alone (unit tests).
+        self._refresh = refresh
         runner.register(JOB_AGENT_UPGRADE, self._upgrade_job)
 
     # -- submission -------------------------------------------------------------
@@ -113,7 +140,7 @@ class DeploymentAgentService:
             params={"package": package_filename},
             credentials=credentials,
             triggered_by=triggered_by,
-            require_expert=True,  # df, sha1sum, tar, rpm are all bash-native
+            require_expert=True,  # every sk92449 step is an expert-mode command
         )
 
     @staticmethod
@@ -134,76 +161,98 @@ class DeploymentAgentService:
     def _do_upgrade(self, ctx: JobContext) -> None:
         connector = self.registry.get(ctx.job.environment)
         host = self._gaia_host(connector, ctx.job.target or "")
+        creds = job_run_credentials(connector, self._vault, ctx.job)
+        try:
+            self._upgrade(ctx, connector, host, creds)
+        finally:
+            self._refresh_target(ctx, host, creds)
+
+    def _refresh_target(self, ctx: JobContext, host: Host, creds: CredentialBundle | None) -> None:
+        """Best-effort, on every outcome: a failure here is a warning, never
+        what the job is judged on."""
+        if self._refresh is None:
+            return
+        ctx.log("refreshing detected state (version/JHF/agent build)")
+        try:
+            self._refresh(ctx.job.environment, host.name, creds)
+        except OrchestratorError as exc:
+            ctx.log(f"could not refresh detected state: {exc}", level="warning")
+        else:
+            ctx.log("detected state refreshed")
+
+    def _upgrade(
+        self,
+        ctx: JobContext,
+        connector: HostConnector,
+        host: Host,
+        creds: CredentialBundle | None,
+    ) -> None:
         package = str(ctx.job.params["package"])
         target_build = _require_da_build(package)
-        local_path = self._packages.path_for(package)
-        local_size = local_path.stat().st_size
-        expected_sha1 = self._packages.get(package).sha1
-        remote_tgz = posixpath.join(self._staging_dir, package)
+        local_tgz = self._packages.path_for(package)
+        # Job-unique names in the shared staging directory: the job id is hex,
+        # so both are safe to put on a command line unquoted or quoted.
+        tag = ctx.job.id[:12]
+        remote_rpm = posixpath.join(self._staging_dir, f"convoy-da-{tag}-{DA_RPM_NAME}")
+        remote_log = posixpath.join(self._staging_dir, f"convoy-da-{tag}.log")
+        staged = False
 
-        creds = job_run_credentials(connector, self._vault, ctx.job)
-        client = connector.connect(host, creds)
-        workdir: str | None = None
-        uploaded = False
         try:
-            cpuse = CPUSE(client, shell=client.shell)
-            ctx.set_status("checking agent build")
-            current = self._current_build(cpuse)
-            if current > target_build:
-                raise PreCheckError(
-                    f"{host.name} already runs Deployment Agent build {current}, newer than "
-                    f"{target_build} in {package} — downgrading the agent is not supported "
-                    "(sk92449)"
-                )
-            if current == target_build:
-                ctx.log(
-                    f"{host.name} already runs Deployment Agent build {current} — nothing to do"
-                )
-                return
-            ctx.log(f"upgrading Deployment Agent build {current} → {target_build}")
+            with tempfile.TemporaryDirectory(
+                dir=self._packages.directory, prefix=".da-extract-"
+            ) as scratch:
+                client = connector.connect(host, creds)
+                try:
+                    cpuse = CPUSE(client, shell=client.shell)
+                    ctx.set_status("checking agent build")
+                    current = self._current_build(cpuse)
+                    if current > target_build:
+                        raise PreCheckError(
+                            f"{host.name} already runs Deployment Agent build {current}, newer "
+                            f"than {target_build} in {package} — downgrading the agent is not "
+                            "supported (sk92449)"
+                        )
+                    if current == target_build:
+                        ctx.log(
+                            f"{host.name} already runs Deployment Agent build {current} — "
+                            "nothing to do"
+                        )
+                        return
+                    ctx.log(f"upgrading Deployment Agent build {current} → {target_build}")
 
-            self._check_disk_space(client, local_size, ctx)
+                    ctx.set_status("unpacking")
+                    rpm = extract_da_rpm(local_tgz, Path(scratch))
+                    ctx.log(f"unpacked {DA_RPM_NAME} ({rpm.size} bytes) from {package}")
 
-            ctx.log(f"uploading {package} ({local_size} bytes) to {host.name}:{remote_tgz}")
-            uploaded = True  # from here on, a partial file may exist to clean up
-            remote_size = client.put(
-                str(local_path), remote_tgz, progress=ProgressReporter(ctx, local_size)
-            )
-            verify_uploaded_file(
-                client,
-                remote_tgz,
-                remote_size=remote_size,
-                expected_size=local_size,
-                expected_sha1=expected_sha1,
-                ctx=ctx,
-            )
+                    self._check_disk_space(client, rpm.size, ctx)
 
-            ctx.set_status("extracting")
-            workdir = self._make_workdir(client)
-            rpm = self._extract_rpm(client, remote_tgz, workdir, ctx)
+                    ctx.log(f"transferring {DA_RPM_NAME} to {host.name}:{remote_rpm}")
+                    staged = True  # from here on, a partial file may exist to clean up
+                    remote_size = client.put(
+                        str(rpm.path), remote_rpm, progress=ProgressReporter(ctx, rpm.size)
+                    )
+                    verify_uploaded_file(
+                        client,
+                        remote_rpm,
+                        remote_size=remote_size,
+                        expected_size=rpm.size,
+                        expected_sha1=rpm.sha1,
+                        ctx=ctx,
+                    )
 
-            ctx.raise_if_cancelled()  # last safe stop before replacing the agent
-            ctx.set_status("installing agent")
-            ctx.log(f"installing {posixpath.basename(rpm)} (rpm -Uhv --force)")
-            result = client.run_bash(f"rpm -Uhv --force {shlex.quote(rpm)}", timeout=_RPM_TIMEOUT)
-            output = (result.stdout + result.stderr).strip()
-            if output:
-                ctx.log(f"rpm output:\n{output}")
-            if not result.ok:
-                raise CPUSEError(
-                    f"rpm install of the Deployment Agent failed (exit {result.exit_status}) — "
-                    "the previous agent should still be in place; check "
-                    "`show installer status build` on the host"
-                )
+                    ctx.raise_if_cancelled()  # last safe stop before replacing the agent
+                    ctx.set_status("installing agent")
+                    self._install_rpm(client, remote_rpm, ctx)
+                    self._launch_post_install(client, remote_log, ctx)
+                finally:
+                    _close_quietly(client)
 
-            self._wait_for_build(cpuse, target_build, ctx)
+            self._wait_for_post_install(connector, host, creds, remote_log, ctx)
+            self._wait_for_build(connector, host, creds, target_build, ctx)
         finally:
             ctx.set_status(None)
-            try:
-                if uploaded or workdir:
-                    self._cleanup(client, remote_tgz if uploaded else None, workdir, ctx)
-            finally:
-                client.close()
+            if staged:
+                self._cleanup(connector, host, creds, [remote_rpm, remote_log], ctx)
 
     # -- steps ------------------------------------------------------------------
 
@@ -219,53 +268,105 @@ class DeploymentAgentService:
             )
         return build
 
-    def _check_disk_space(self, client: Transport, local_size: int, ctx: JobContext) -> None:
+    def _check_disk_space(self, client: Transport, size: int, ctx: JobContext) -> None:
         ctx.set_status("checking disk space")
         available = remote_free_bytes(client, self._staging_dir)
-        required = local_size * _DISK_MULTIPLIER
+        required = size * _DISK_MULTIPLIER
         if available < required:
             raise PreCheckError(
-                f"not enough free space on {self._staging_dir} for the Deployment Agent "
-                f"package: {format_bytes(available)} available, {format_bytes(required)} "
-                f"required ({_DISK_MULTIPLIER}x the {format_bytes(local_size)} package)"
+                f"not enough free space on {self._staging_dir} for {DA_RPM_NAME}: "
+                f"{format_bytes(available)} available, {format_bytes(required)} required "
+                f"({_DISK_MULTIPLIER}x the {format_bytes(size)} RPM)"
             )
         ctx.log(f"disk space OK on {self._staging_dir}: {format_bytes(available)} available")
 
-    def _make_workdir(self, client: Transport) -> str:
-        template = posixpath.join(self._staging_dir, "convoy-da.XXXXXX")
-        result = client.run_bash(f"mktemp -d {shlex.quote(template)}")
-        path = result.stdout.strip().splitlines()[-1].strip() if result.stdout.strip() else ""
-        prefix = posixpath.join(self._staging_dir, "convoy-da.")
-        if not result.ok or not path.startswith(prefix) or not _WORKDIR_RE.fullmatch(path):
-            detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.exit_status}"
-            raise CPUSEError(f"could not create an extraction directory on the host: {detail}")
-        return path
+    @staticmethod
+    def _install_rpm(client: Transport, remote_rpm: str, ctx: JobContext) -> None:
+        command = f"rpm -Uhv --force {shlex.quote(remote_rpm)}"
+        ctx.log(f"$ {command}")
+        result = client.run_bash(command, timeout=_RPM_TIMEOUT)
+        output = (result.stdout + result.stderr).strip()
+        if output:
+            ctx.log(f"rpm output:\n{output}")
+        if not result.ok:
+            raise CPUSEError(
+                f"rpm install of the Deployment Agent failed (exit {result.exit_status}) — "
+                "the previous agent should still be in place; check "
+                "`show installer status build` on the host"
+            )
 
-    def _extract_rpm(self, client: Transport, tgz: str, workdir: str, ctx: JobContext) -> str:
-        result = client.run_bash(f"tar -xzf {shlex.quote(tgz)} -C {shlex.quote(workdir)}")
+    @staticmethod
+    def _launch_post_install(client: Transport, remote_log: str, ctx: JobContext) -> None:
+        """Start sk92449 steps 4-6 detached. A dropped session here is
+        expected (step 4 kills clish, maybe ours): whether the script really
+        started is settled by its log, in _wait_for_post_install."""
+        ctx.log(
+            "launching sk92449 post-install steps (killall -v clish clishd; tellpm "
+            "process:confd; tellpm process:confd t; $DADIR/bin/dastart) — clish sessions "
+            f"on the host restart; output goes to {remote_log}"
+        )
+        try:
+            result = client.run_bash(post_install_command(remote_log))
+        except OrchestratorError as exc:
+            ctx.log(f"session ended while launching (expected when clish is killed): {exc}")
+            return
         if not result.ok:
             detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.exit_status}"
-            raise PackageError(f"could not extract {posixpath.basename(tgz)} on the host: {detail}")
-        listing = client.run_bash(f"find {shlex.quote(workdir)} -type f -name '*.rpm' 2>/dev/null")
-        rpms = [p for p in rpm_paths(listing.stdout) if p.startswith(workdir + "/")]
-        if len(rpms) != 1:
-            found = ", ".join(posixpath.basename(p) for p in rpms) or "none"
-            raise PackageError(
-                f"expected exactly one RPM inside {posixpath.basename(tgz)}, found {found} — "
-                "is this really a Deployment Agent package?"
-            )
-        ctx.log(f"extracted {posixpath.basename(rpms[0])}")
-        return rpms[0]
+            raise CPUSEError(f"could not launch the post-install steps: {detail}")
 
-    def _wait_for_build(self, cpuse: CPUSE, target_build: int, ctx: JobContext) -> None:
-        """The RPM's scripts restart the DA, which then can't answer for a
-        while — a read failure mid-restart is expected, not a verdict."""
+    def _wait_for_post_install(
+        self,
+        connector: HostConnector,
+        host: Host,
+        creds: CredentialBundle | None,
+        remote_log: str,
+        ctx: JobContext,
+    ) -> None:
+        ctx.set_status("restarting clish, confd and the agent")
+        last = "no log yet"
+        for _ in range(self._verify_attempts):
+            time.sleep(self._verify_delay)
+            try:
+                text = self._read_remote(connector, host, creds, remote_log)
+            except OrchestratorError as exc:
+                last = f"host not answering yet: {exc}"
+                continue
+            result = parse_post_install_log(text)
+            if result.done:
+                ctx.log(f"post-install steps finished:\n{text.strip()}")
+                for cmd, rc in result.steps:
+                    # killall's status only says whether anything was running.
+                    if rc not in (0, None) and not cmd.startswith("killall"):
+                        ctx.log(f"`{cmd}` exited {rc}", level="warning")
+                return
+            last = "still running" if text.strip() else "no log yet"
+        waited = self._verify_attempts * self._verify_delay
+        raise CPUSEError(
+            f"the RPM installed, but the post-install steps (clish/confd restart, dastart) "
+            f"didn't report finishing within {waited:.0f}s ({last}) — check {remote_log} "
+            "and `show installer status build` on the host"
+        )
+
+    def _wait_for_build(
+        self,
+        connector: HostConnector,
+        host: Host,
+        creds: CredentialBundle | None,
+        target_build: int,
+        ctx: JobContext,
+    ) -> None:
+        """Fresh connection per check: clish and confd have just restarted, so
+        a read failure here is expected for a while, not a verdict."""
         ctx.set_status("waiting for the agent")
         last = "no answer yet"
         progress_seq: int | None = None
         for attempt in range(1, self._verify_attempts + 1):
             try:
-                raw = cpuse.agent_build()
+                client = connector.connect(host, creds)
+                try:
+                    raw = CPUSE(client, shell=client.shell).agent_build()
+                finally:
+                    _close_quietly(client)
             except OrchestratorError as exc:
                 last = str(exc)
             else:
@@ -284,26 +385,53 @@ class DeploymentAgentService:
                 time.sleep(self._verify_delay)
         waited = self._verify_attempts * self._verify_delay
         raise CPUSEError(
-            f"the RPM installed, but after {waited:.0f}s the Deployment Agent still doesn't "
-            f"report build {target_build} (last: {last}) — check `show installer status "
-            "build` on the host"
+            f"the post-install steps ran, but after {waited:.0f}s the Deployment Agent still "
+            f"doesn't report build {target_build} (last: {last}) — check "
+            "`show installer status build` on the host"
         )
 
     @staticmethod
-    def _cleanup(client: Transport, tgz: str | None, workdir: str | None, ctx: JobContext) -> None:
-        """Best-effort: the outcome is already decided, so a failure here is a
-        warning. ``workdir`` was validated by _make_workdir before it got here."""
-        targets = [p for p in (tgz, workdir) if p]
+    def _read_remote(
+        connector: HostConnector, host: Host, creds: CredentialBundle | None, path: str
+    ) -> str:
+        client = connector.connect(host, creds)
         try:
-            result = client.run_bash(f"rm -rf {' '.join(shlex.quote(p) for p in targets)}")
+            result = client.run_bash(f"cat {shlex.quote(path)} 2>/dev/null")
+        finally:
+            _close_quietly(client)
+        return result.stdout if result.ok else ""
+
+    @staticmethod
+    def _cleanup(
+        connector: HostConnector,
+        host: Host,
+        creds: CredentialBundle | None,
+        paths: list[str],
+        ctx: JobContext,
+    ) -> None:
+        """Best-effort, on a fresh connection (the job's first one may be gone):
+        the outcome is already decided, so a failure here is a warning."""
+        joined = ", ".join(paths)
+        try:
+            client = connector.connect(host, creds)
+            try:
+                result = client.run_bash(f"rm -f {' '.join(shlex.quote(p) for p in paths)}")
+            finally:
+                _close_quietly(client)
         except OrchestratorError as exc:
-            ctx.log(f"cleanup: could not remove {', '.join(targets)}: {exc}", level="warning")
+            ctx.log(f"cleanup: could not remove {joined}: {exc}", level="warning")
             return
         if result.ok:
-            ctx.log(f"cleanup: removed {', '.join(targets)}")
+            ctx.log(f"cleanup: removed {joined}")
         else:
             detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.exit_status}"
-            ctx.log(f"cleanup: could not remove {', '.join(targets)}: {detail}", level="warning")
+            ctx.log(f"cleanup: could not remove {joined}: {detail}", level="warning")
+
+
+def _close_quietly(client: Transport) -> None:
+    """Closing a session clish has already killed can itself raise."""
+    with contextlib.suppress(Exception):
+        client.close()
 
 
 def _require_da_build(package_filename: str) -> int:

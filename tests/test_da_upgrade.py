@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import tarfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 
 from convoy.concurrency import JobClass, job_class
 from convoy.credentials import CredentialStore, JobCredentialVault
-from convoy.errors import InventoryError, PackageError
+from convoy.errors import InventoryError, PackageError, TransportError
 from convoy.inventory import Host, Inventory, Role, Site
 from convoy.jobs import JobRunner
 from convoy.packages import PackageStore
@@ -18,15 +19,38 @@ from convoy.services.common import EnvironmentRegistry, HostConnector
 from convoy.services.da_upgrade import JOB_AGENT_UPGRADE, DeploymentAgentService
 from convoy.services.patching import PatchingService
 from convoy.store import JobRecord, JobStatus, Store
+from convoy.transport.ssh import CommandResult
 
-from .fakes import FakeTransport, make_factory
+from .fakes import FakeTransport, Resp, make_factory
 
 DA_PKG = "DeploymentAgent_000002885_1.tgz"
-DA_CONTENT = b"fake deployment agent tgz"
-DA_SHA1 = hashlib.sha1(DA_CONTENT).hexdigest()
+RPM_CONTENT = b"fake CPda rpm payload"
+RPM_SHA1 = hashlib.sha1(RPM_CONTENT).hexdigest()
 OTHER_PKG = "jhf_t89.tgz"
-WORKDIR = "/var/log/upload/convoy-da.Ab12Cd"
-RPM = f"{WORKDIR}/CPda-00-00.i386.rpm"
+
+POST_LOG_OK = """\
+DADIR=/opt/CPda
++ killall -v clish clishd
+Killed clish(1234) with signal 15
+exit 0
++ tellpm process:confd
+exit 0
++ tellpm process:confd t
+exit 0
++ "$DADIR/bin/dastart"
+exit 0
+CONVOY_DA_POST_INSTALL_DONE
+"""
+
+
+def make_tgz(members: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
 
 
 @pytest.fixture
@@ -51,7 +75,8 @@ def creds(store: Store) -> CredentialStore:
 @pytest.fixture
 def packages(store: Store, tmp_path: Path) -> PackageStore:
     ps = PackageStore(store, tmp_path / "packages")
-    ps.add_stream(DA_PKG, io.BytesIO(DA_CONTENT))
+    # Nested, as a real package may be: matched by basename.
+    ps.add_stream(DA_PKG, io.BytesIO(make_tgz({"DA/CPda-00-00.i386.rpm": RPM_CONTENT})))
     ps.add_stream(OTHER_PKG, io.BytesIO(b"jumbo"))
     return ps
 
@@ -71,20 +96,19 @@ def inventory(store: Store, creds: CredentialStore) -> Inventory:
 
 
 def _transport(
-    builds: list[str],
+    builds: list[Resp],
     *,
-    rpm: str | tuple[int, str] = "Preparing...\nCPda ##########",
-    find: str = RPM,
+    rpm: Resp = "Preparing...\nCPda ##########",
+    post_log: Resp | list[Resp] = POST_LOG_OK,
 ) -> FakeTransport:
     return FakeTransport(
         responses={
-            "show installer status build": list(builds),  # type: ignore[dict-item]
-            "sha1sum": f"{DA_SHA1}  /var/log/upload/{DA_PKG}",
-            "mktemp -d": WORKDIR,
-            "tar -xzf": "",
-            "find ": find,
+            "show installer status build": list(builds),
+            "setsid nohup": "",
+            "sha1sum": f"{RPM_SHA1}  /var/log/upload/x.rpm",
             "rpm -Uhv": rpm,
-            "rm -rf": "",
+            "cat ": post_log,
+            "rm -f": "",
         }
     )
 
@@ -95,7 +119,12 @@ def _service(
     packages: PackageStore,
     inventory: Inventory,
     transport: FakeTransport,
+    refreshed: list[str] | None = None,
 ) -> DeploymentAgentService:
+    def refresh(env: str, host: str, creds: object) -> None:
+        if refreshed is not None:
+            refreshed.append(host)
+
     registry = EnvironmentRegistry()
     registry.add("default", HostConnector(inventory, creds, make_factory(transport)))
     return DeploymentAgentService(
@@ -106,11 +135,14 @@ def _service(
         store=store,
         verify_attempts=3,
         verify_delay=0,
+        refresh=refresh,
     )
 
 
-def _run(service: DeploymentAgentService, store: Store, host: str = "fw-01") -> JobRecord:
-    job = service.submit_upgrade("default", host, DA_PKG)
+def _run(
+    service: DeploymentAgentService, store: Store, host: str = "fw-01", package: str = DA_PKG
+) -> JobRecord:
+    job = service.submit_upgrade("default", host, package)
     asyncio.run(service.runner.run_until_idle())
     return store.get_job(job.id)
 
@@ -132,30 +164,96 @@ def make(
     return build
 
 
-def test_upgrade_uploads_extracts_installs_and_confirms(make: Make, store: Store) -> None:
+def _index(commands: list[str], prefix: str) -> int:
+    return next(i for i, c in enumerate(commands) if c.startswith(prefix))
+
+
+def test_upgrade_follows_the_sk92449_sequence(make: Make, store: Store) -> None:
     transport = _transport(["Build number: 2417", "Build number: 2885"])
     job = _run(make(transport), store)
 
     assert job.status == JobStatus.SUCCEEDED, _log(store, job)
     assert job.kind == JOB_AGENT_UPGRADE
-    assert [remote for _, remote in transport.puts] == [f"/var/log/upload/{DA_PKG}"]
+    tag = job.id[:12]
+    remote_rpm = f"/var/log/upload/convoy-da-{tag}-CPda-00-00.i386.rpm"
+    remote_log = f"/var/log/upload/convoy-da-{tag}.log"
+
+    # Only the RPM travels — unpacked locally, as sk92449 step 1 says.
+    assert len(transport.puts) == 1
+    local, remote = transport.puts[0]
+    assert remote == remote_rpm
+    assert Path(local).name == "CPda-00-00.i386.rpm"
+
     bash = transport.bash_commands
-    assert f"rpm -Uhv --force {RPM}" in bash
-    # Cleanup takes both the staged tgz and the extraction directory.
-    assert bash[-1] == f"rm -rf /var/log/upload/{DA_PKG} {WORKDIR}"
-    # Ordering: verified upload → extract → install.
-    order = [
-        next(i for i, c in enumerate(bash) if c.startswith(p))
-        for p in ("sha1sum", "mktemp", "tar -xzf", "rpm -Uhv")
-    ]
+    assert f"rpm -Uhv --force {remote_rpm}" in bash
+    launch = next(c for c in bash if c.startswith("setsid nohup"))
+    # Steps 4-6, in the SK's order, detached and logged.
+    for earlier, later in [
+        ("killall -v clish clishd", "tellpm process:confd;"),
+        ("tellpm process:confd;", "tellpm process:confd t"),
+        ("tellpm process:confd t", "$DADIR/bin/dastart"),
+    ]:
+        assert launch.index(earlier) < launch.index(later)
+    assert ". /etc/profile.d/CP.sh" in launch
+    assert launch.endswith(f"> {remote_log} 2>&1 < /dev/null &")
+    # sha1 verify → install → post-install → read its log → cleanup.
+    order = [_index(bash, p) for p in ("sha1sum", "rpm -Uhv", "setsid nohup", "cat ", "rm -f")]
     assert order == sorted(order)
-    assert "build 2417 → 2885" in _log(store, job)
-    assert transport.closed
+    assert bash[-1] == f"rm -f {remote_rpm} {remote_log}"
+
+    log = _log(store, job)
+    assert "build 2417 → 2885" in log
+    assert "post-install steps finished" in log
+    assert "confirmed: Deployment Agent now reports build 2885" in log
+    # The local unpack scratch directory is gone.
+    assert not list(Path(local).parent.parent.glob(".da-extract-*"))
 
 
 def test_upgrade_works_on_a_management_server(make: Make, store: Store) -> None:
     transport = _transport(["Build 2417", "Build 2885"])
     assert _run(make(transport), store, "mgmt-01").status == JobStatus.SUCCEEDED
+
+
+def test_session_killed_by_killall_is_expected(make: Make, store: Store) -> None:
+    """On a clish-login account, killing clish can end the job's own session
+    while the launch command is still returning. The log settles it."""
+    transport = _transport(["Build 2417", "Build 2885"])
+    real = transport.run_bash
+
+    def run_bash(command: str, *, timeout: float | None = None) -> CommandResult:
+        if command.startswith("setsid nohup"):
+            transport.bash_commands.append(command)
+            raise TransportError("channel closed")
+        return real(command, timeout=timeout)
+
+    transport.run_bash = run_bash  # type: ignore[method-assign]
+    job = _run(make(transport), store)
+    assert job.status == JobStatus.SUCCEEDED, _log(store, job)
+    assert "session ended while launching" in _log(store, job)
+
+
+def test_waits_for_the_post_install_log(make: Make, store: Store) -> None:
+    transport = _transport(
+        ["Build 2417", "Build 2885"],
+        post_log=["", "DADIR=/opt/CPda\n+ killall -v clish clishd\nexit 0\n", POST_LOG_OK],
+    )
+    assert _run(make(transport), store).status == JobStatus.SUCCEEDED
+
+
+def test_post_install_that_never_finishes_fails(make: Make, store: Store) -> None:
+    transport = _transport(["Build 2417"], post_log="+ killall -v clish clishd\n")
+    job = _run(make(transport), store)
+    assert job.status == JobStatus.FAILED
+    assert "didn't report finishing" in (job.error or "")
+    assert transport.bash_commands[-1].startswith("rm -f ")
+
+
+def test_failed_post_install_step_is_a_warning_and_build_decides(make: Make, store: Store) -> None:
+    log = POST_LOG_OK.replace('+ "$DADIR/bin/dastart"\nexit 0', '+ "$DADIR/bin/dastart"\nexit 127')
+    transport = _transport(["Build 2417", "Build 2885"], post_log=log)
+    job = _run(make(transport), store)
+    assert job.status == JobStatus.SUCCEEDED
+    assert '`"$DADIR/bin/dastart"` exited 127' in _log(store, job)
 
 
 def test_restart_gap_is_tolerated(make: Make, store: Store) -> None:
@@ -170,7 +268,7 @@ def test_downgrade_is_refused_before_any_transfer(make: Make, store: Store) -> N
     assert job.status == JobStatus.FAILED
     assert "downgrading the agent is not supported" in (job.error or "")
     assert transport.puts == []
-    assert not any(c.startswith(("rpm", "rm -rf")) for c in transport.bash_commands)
+    assert not any(c.startswith(("rpm", "setsid", "rm -f")) for c in transport.bash_commands)
 
 
 def test_same_build_is_a_no_op(make: Make, store: Store) -> None:
@@ -189,20 +287,32 @@ def test_unreadable_current_build_fails_closed(make: Make, store: Store) -> None
     assert transport.puts == []
 
 
-def test_rpm_failure_fails_the_job_and_still_cleans_up(make: Make, store: Store) -> None:
+def test_rpm_failure_fails_the_job_and_skips_post_install(make: Make, store: Store) -> None:
     transport = _transport(["Build 2417"], rpm=(1, "error: unpacking failed"))
     job = _run(make(transport), store)
     assert job.status == JobStatus.FAILED
     assert "rpm install of the Deployment Agent failed" in (job.error or "")
-    assert transport.bash_commands[-1].startswith("rm -rf ")
+    assert not any(c.startswith("setsid") for c in transport.bash_commands)
+    assert transport.bash_commands[-1].startswith("rm -f ")
 
 
-def test_package_without_exactly_one_rpm_is_refused(make: Make, store: Store) -> None:
-    transport = _transport(["Build 2417"], find=f"{RPM}\n{WORKDIR}/other.rpm")
-    job = _run(make(transport), store)
+@pytest.mark.parametrize(
+    "members",
+    [
+        {"DA/other.rpm": b"x"},  # no CPda RPM
+        {"a/CPda-00-00.i386.rpm": b"x", "b/CPda-00-00.i386.rpm": b"y"},  # ambiguous
+    ],
+)
+def test_package_without_exactly_one_cpda_rpm_is_refused(
+    make: Make, store: Store, packages: PackageStore, members: dict[str, bytes]
+) -> None:
+    bad = "DeploymentAgent_000002886_1.tgz"
+    packages.add_stream(bad, io.BytesIO(make_tgz(members)))
+    transport = _transport(["Build 2417"])
+    job = _run(make(transport), store, package=bad)
     assert job.status == JobStatus.FAILED
-    assert "expected exactly one RPM" in (job.error or "")
-    assert not any(c.startswith("rpm -Uhv") for c in transport.bash_commands)
+    assert "expected exactly one CPda-00-00.i386.rpm" in (job.error or "")
+    assert transport.puts == []
 
 
 def test_build_never_updating_fails(make: Make, store: Store) -> None:
@@ -212,7 +322,7 @@ def test_build_never_updating_fails(make: Make, store: Store) -> None:
     assert "still doesn't report build 2885" in (job.error or "")
 
 
-def test_low_disk_space_is_refused_before_upload(make: Make, store: Store) -> None:
+def test_low_disk_space_is_refused_before_transfer(make: Make, store: Store) -> None:
     transport = _transport(["Build 2417"])
     transport.responses["df -Pk"] = (
         "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 99 0 99% /"
@@ -253,3 +363,28 @@ def test_cpuse_import_refuses_an_agent_package(
 
 def test_agent_upgrade_is_a_transfer_job_without_a_reboot_group() -> None:
     assert job_class(JOB_AGENT_UPGRADE) is JobClass.TRANSFER
+
+
+@pytest.mark.parametrize(
+    ("builds", "status"),
+    [
+        (["Build 2417", "Build 2885"], JobStatus.SUCCEEDED),
+        (["Build 2885"], JobStatus.SUCCEEDED),  # no-op
+        (["Build 3001"], JobStatus.FAILED),  # downgrade refused
+        (["Build 2417"], JobStatus.FAILED),  # build never updates
+    ],
+)
+def test_target_state_is_refreshed_on_every_outcome(
+    store: Store,
+    creds: CredentialStore,
+    packages: PackageStore,
+    inventory: Inventory,
+    builds: list[Resp],
+    status: JobStatus,
+) -> None:
+    refreshed: list[str] = []
+    service = _service(store, creds, packages, inventory, _transport(builds), refreshed)
+    job = _run(service, store)
+    assert job.status == status
+    assert refreshed == ["fw-01"]
+    assert "refreshing detected state" in _log(store, job)
