@@ -161,7 +161,17 @@ function apiUpload(path, formData, onProgress) {
       let body = null;
       try { body = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { /* not json */ }
       if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.status === 204 ? null : body);
-      else reject(new Error(body?.detail ?? xhr.statusText ?? `HTTP ${xhr.status}`));
+      else if (xhr.status === 413 && !body?.detail) {
+        // Convoy's own 413 always carries a JSON detail, so a bare one came
+        // from a reverse proxy in front of it (nginx defaults to a 1 MB cap).
+        reject(new Error(
+          "rejected by a reverse proxy in front of Convoy (HTTP 413): the file is over its " +
+          "request-size limit. Raise it (nginx: client_max_body_size) — see the README's " +
+          "\"Hosting Behind a Reverse Proxy\" section."
+        ));
+      }
+      // statusText is "" (not null) over HTTP/2, so || rather than ??.
+      else reject(new Error(body?.detail || xhr.statusText || `HTTP ${xhr.status}`));
     });
     xhr.addEventListener("error", () => reject(new Error("network error")));
     xhr.send(formData);

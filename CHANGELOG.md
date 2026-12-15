@@ -9,6 +9,17 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.4.2
+
+**A package upload refused by a reverse proxy now says so.** nginx rejects
+request bodies over 1 MB by default, so a Jumbo or upgrade package uploaded
+through it failed with a bare "Request Entity Too Large". The upload error now
+names the proxy's request-size limit (nginx: `client_max_body_size`) as the
+cause, and the README gains a Hosting Behind a Reverse Proxy section with the
+nginx settings for multi-GB uploads. Convoy's own 413 for an upload over
+`CONVOY_MAX_UPLOAD_BYTES` keeps its message. Other upload errors over HTTP/2 no
+longer show an empty message when the server sends no detail.
+
 ## v1.4.1
 
 **Repaired `main` and removed internal notes from the repo.** A merge on
