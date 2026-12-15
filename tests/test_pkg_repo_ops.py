@@ -249,3 +249,17 @@ def test_submit_push_to_repo_requires_a_primary(
 
     with pytest.raises(InventoryError):
         service.submit_push_to_repo("default", PKG)
+
+
+def test_submit_push_to_repo_refuses_deployment_agent_packages(
+    store: Store, tmp_path: Path, transport: FakeTransport
+) -> None:
+    """The Package Repository doesn't take CPUSE agent packages: those are
+    installed per host (Update CPUSE Agent), so no job is ever queued."""
+    service = _service(store, tmp_path, transport, _FakeRepoClient())
+    agent = "DeploymentAgent_000002885_1.tgz"
+    service._packages.add_stream(agent, io.BytesIO(b"agent bytes"))
+
+    with pytest.raises(PackageError, match="Deployment Agent"):
+        service.submit_push_to_repo("default", agent)
+    assert store.list_jobs() == []

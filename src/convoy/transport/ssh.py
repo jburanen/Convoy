@@ -554,7 +554,7 @@ class InteractiveShell:
         collected = ""
         while not regex.search(collected):
             if self._channel.recv_ready():
-                collected += self._channel.recv(4096).decode("utf-8", errors="replace")
+                collected += self._recv()
                 continue
             if self._channel.closed:
                 raise TransportError(
@@ -584,7 +584,7 @@ class InteractiveShell:
         collected = ""
         while True:
             if self._channel.recv_ready():
-                collected += self._channel.recv(4096).decode("utf-8", errors="replace")
+                collected += self._recv()
                 continue
             if self._channel.closed:
                 return collected
@@ -595,13 +595,29 @@ class InteractiveShell:
                 )
             time.sleep(poll_interval)
 
+    def _recv(self) -> str:
+        """One read from the channel. A socket the remote end tore down
+        mid-read (paramiko raises a bare OSError: "Socket is closed") is the
+        same event as a closed channel, so it surfaces as TransportError like
+        every other transport failure rather than escaping as a raw OSError."""
+        try:
+            return self._channel.recv(4096).decode("utf-8", errors="replace")
+        except (OSError, paramiko.SSHException) as exc:
+            raise TransportError(f"SSH channel to {self._host_name} failed: {exc}") from exc
+
+    def _send(self, text: str) -> None:
+        try:
+            self._channel.send((text + "\n").encode("utf-8"))
+        except (OSError, paramiko.SSHException) as exc:
+            raise TransportError(f"SSH channel to {self._host_name} failed: {exc}") from exc
+
     def send_line(self, text: str) -> None:
-        self._channel.send((text + "\n").encode("utf-8"))
+        self._send(text)
 
     def send_secret(self, text: str) -> None:
         """Same as send_line — named separately so a reader (and any future
         change to this method) knows the argument must never be logged."""
-        self._channel.send((text + "\n").encode("utf-8"))
+        self._send(text)
 
     def close(self) -> None:
         self._channel.close()

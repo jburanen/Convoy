@@ -220,16 +220,23 @@ def test_upgrade_works_on_a_management_server(make: Make, store: Store) -> None:
     assert _run(make(transport), store, "mgmt-01").status == JobStatus.SUCCEEDED
 
 
-def test_session_killed_by_killall_is_expected(make: Make, store: Store) -> None:
+@pytest.mark.parametrize(
+    "error",
+    [TransportError("channel closed"), OSError("Socket is closed")],
+    ids=["transport-error", "raw-oserror"],
+)
+def test_session_killed_by_killall_is_expected(make: Make, store: Store, error: Exception) -> None:
     """On a clish-login account, killing clish can end the job's own session
-    while the launch command is still returning. The log settles it."""
+    while the launch command is still returning. The log settles it. Seen on a
+    real host as a raw paramiko OSError, which once failed a job whose upgrade
+    had in fact succeeded."""
     transport = _transport(["Build 2417", "Build 2885"])
     real = transport.run_bash
 
     def run_bash(command: str, *, timeout: float | None = None) -> CommandResult:
         if command.startswith("( setsid nohup"):
             transport.bash_commands.append(command)
-            raise TransportError("channel closed")
+            raise error
         return real(command, timeout=timeout)
 
     transport.run_bash = run_bash  # type: ignore[method-assign]

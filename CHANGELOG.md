@@ -9,6 +9,29 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.6
+
+**Fixed: a successful CPUSE agent update could be marked failed.** On a
+clish-login account, the sk92449 `killall -v clish clishd` step can close the
+job's own SSH session while the post-install steps are still launching. The
+transport let that out as a raw `OSError: Socket is closed` rather than its
+usual transport error. So the job skipped the check of the post-install log
+and failed, even though the detached steps went on to finish the update. The
+interactive shell now reports a torn-down socket as a transport error, and the
+agent update's retry and warning paths also catch `OSError`.
+
+**No Upload to Mgmt for CPUSE agent packages.** The management server's
+Package Repository doesn't accept Deployment Agent packages, so the Packages
+tab no longer offers Upload to Mgmt for them, and the server refuses the
+request if it is sent anyway. Install them per host with Update CPUSE Agent.
+
+**Jumbo packages read "JHF Take <n> for <version>".** The Packages tab's
+Package Info column shows a Jumbo Hotfix as, for example, "JHF Take 17 for
+R82.20" instead of "R82.20 · Take 17 · JUMBO".
+
+**Radio buttons stay round.** Option radios beside long, wrapping labels no
+longer shrink into ovals.
+
 ## v1.6.5
 
 **Plainer wording in the Update CPUSE Agent dialog.** The options now read

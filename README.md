@@ -164,6 +164,8 @@ These gates define the major version releases - the milestones may change in the
 🤞 Add a download or a copy button for the install log  
 🤞 Allow import jobs to be cancelled during file copy stage - clean up partial file on target  
 ✨ Prune/mask Spark job output to only relevant lines  
+✨ Collapse rpm's hash-mark progress bars in the CPUSE agent update job log  
+✨ Rename the remaining job types to short names without underscores (cpuse.import_cloud, pkgs.push_to_repo, prov.bootstrap_mgmt, prov.connect_primary, prov.repair_api_access), with a migration for existing jobs  
 
 Shipped fixes are documented in [CHANGELOG.md](CHANGELOG.md) — an item closed here moves into that file under the version that resolves it.  
 

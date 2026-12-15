@@ -34,7 +34,8 @@ from typing import Any, Protocol
 
 from ..cpuse import DEFAULT_STAGING_DIR
 from ..credentials import CredentialBundle, JobCredentialVault
-from ..errors import TransportError
+from ..deployment_agent import is_da_package
+from ..errors import PackageError, TransportError
 from ..inventory import Host
 from ..jobs import JobContext, JobRunner, JobTimedOut
 from ..packages import PackageStore
@@ -125,6 +126,11 @@ class PackageRepoService:
         connector = self.registry.get(environment)
         host = connector.primary_mgmt_host()
         self._packages.path_for(package_filename)  # validates record + content up front
+        if is_da_package(package_filename):
+            raise PackageError(
+                f"{package_filename} is a CPUSE Deployment Agent package; the Package "
+                "Repository doesn't accept those. Use Update CPUSE Agent on the host instead."
+            )
         return submit_host_job(
             self.runner,
             self._vault,

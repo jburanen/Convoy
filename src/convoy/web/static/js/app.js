@@ -5384,11 +5384,15 @@ async function loadPackages() {
     // that wasn't a readable CPUSE archive (e.g. a non-CPUSE file).
     // A Deployment Agent package carries no hf.config; its build comes from
     // the filename instead (PackageRecord.da_build).
+    // A Jumbo reads "JHF Take <n> for <version>".
+    const isJumbo = (pkg.category || "").toUpperCase() === "JUMBO" && pkg.take_number;
     row.querySelector(".pkg-compat").textContent = pkg.da_build != null
       ? `CPUSE Agent ${pkg.da_build}`
-      : [pkg.direct_base_version, pkg.take_number ? `Take ${pkg.take_number}` : null, pkg.category]
-        .filter(Boolean)
-        .join(" · ") || "—";
+      : isJumbo
+        ? `JHF Take ${pkg.take_number}${pkg.direct_base_version ? ` for ${pkg.direct_base_version}` : ""}`
+        : [pkg.direct_base_version, pkg.take_number ? `Take ${pkg.take_number}` : null, pkg.category]
+          .filter(Boolean)
+          .join(" · ") || "—";
 
     const sha1Row = el("tpl-package-sha1-row");
     sha1Row.querySelector(".pkg-sha1").textContent = `sha1: ${pkg.sha1}`;
@@ -5456,7 +5460,10 @@ async function loadPackages() {
     // SCPs the file to the mgmt server before registering it via the
     // Management API (see services/pkg_repo_ops.py) — unavailable when the
     // current environment has no SSH access to its management server(s).
-    row.querySelector(".btn-push-repo").classList.toggle("hidden", apiOnly());
+    // Deployment Agent packages are installed per host (Update CPUSE Agent);
+    // the management server's Package Repository doesn't accept them.
+    row.querySelector(".btn-push-repo").classList.toggle(
+      "hidden", apiOnly() || packageKind(pkg.filename) === "deployment_agent");
     row.querySelector(".btn-push-repo").addEventListener("click", async () => {
       if (!currentEnv) { toast("Pick an environment first."); return; }
       const btn = row.querySelector(".btn-push-repo");

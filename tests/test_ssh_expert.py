@@ -92,6 +92,30 @@ def test_send_line_and_send_secret_write_to_channel() -> None:
     assert channel.sent == [b"expert\n", b"hunter2\n"]
 
 
+class _TornDownChannel(FakeChannel):
+    """paramiko's behaviour once the remote end kills the session mid-read
+    (e.g. ``killall clish`` on a clish-login account): a bare OSError."""
+
+    def recv_ready(self) -> bool:
+        return True
+
+    def recv(self, n: int) -> bytes:
+        raise OSError("Socket is closed")
+
+    def send(self, data: bytes) -> int:
+        raise OSError("Socket is closed")
+
+
+def test_torn_down_socket_surfaces_as_transport_error() -> None:
+    shell = InteractiveShell(_TornDownChannel([]), host_name="fw-01")
+    with pytest.raises(TransportError, match="Socket is closed"):
+        shell.expect(r"NEVER MATCHES", timeout=1.0)
+    with pytest.raises(TransportError, match="Socket is closed"):
+        shell.send_line("exit")
+    with pytest.raises(TransportError, match="Socket is closed"):
+        shell.send_secret("hunter2")
+
+
 # -- GaiaExpertSession ----------------------------------------------------------------
 
 

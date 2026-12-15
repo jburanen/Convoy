@@ -526,6 +526,8 @@ input[type="checkbox"], input[type="radio"] {
   accent-color: var(--accent);
 }
 input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+/* A radio's focus ring follows its round shape, not the 6px box corners above. */
+input[type="radio"] { border-radius: 50%; }
 
 button {
   background: var(--accent);
@@ -1242,7 +1244,10 @@ button.link-btn.fw-name-link {
   margin-bottom: 0.6rem;
   font-size: 0.9rem;
 }
-.radio-option input[type="radio"] { margin-top: 0.2rem; }
+/* flex: none — as a flex item the radio otherwise shrinks beside a label long
+   enough to wrap, leaving a box narrower than it is tall: the native dot stays
+   round, but the focus outline traces the box and draws an oval. */
+.radio-option input[type="radio"] { flex: none; margin-top: 0.2rem; }
 .radio-option label { font-weight: normal; }
 /* An option that doesn't apply right now (e.g. the Update CPUSE Agent dialog's
    "install from the package repo" with nothing newer stored). */

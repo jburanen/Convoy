@@ -88,6 +88,12 @@ JOB_AGENT_UPGRADE = "cpuse.daupgrade"
 # The online alternative: the agent updates itself from Check Point's cloud.
 JOB_AGENT_CLOUD = "cpuse.dacloud"
 
+# What a session torn down under us can raise. The transport wraps socket
+# errors as TransportError, but sk92449 step 4 kills clish mid-command, so a
+# raw OSError ("Socket is closed") is caught alongside as a safety net: these
+# handlers only ever retry, warn or defer the verdict to a later check.
+_SESSION_ERRORS = (OrchestratorError, OSError)
+
 StateRefresher = Callable[[str, str, CredentialBundle | None], object]
 
 _DISK_MULTIPLIER = 3
@@ -220,7 +226,7 @@ class DeploymentAgentService:
                 ctx.log("$ installer agent update not-interactive")
                 try:
                     output = cpuse.agent_update()
-                except TransportError as exc:
+                except (TransportError, OSError) as exc:
                     # The agent restarts itself as part of the update; if that
                     # takes this session with it, whether the update landed is
                     # for the build check below to say.
@@ -263,7 +269,7 @@ class DeploymentAgentService:
                     raw = CPUSE(client, shell=client.shell).agent_build()
                 finally:
                     _close_quietly(client)
-            except OrchestratorError as exc:
+            except _SESSION_ERRORS as exc:
                 last = str(exc)
             else:
                 build = parse_agent_build(raw)
@@ -296,7 +302,7 @@ class DeploymentAgentService:
         ctx.log("refreshing detected state (version/JHF/agent build)")
         try:
             self._refresh(ctx.job.environment, host.name, creds)
-        except OrchestratorError as exc:
+        except _SESSION_ERRORS as exc:
             ctx.log(f"could not refresh detected state: {exc}", level="warning")
         else:
             ctx.log("detected state refreshed")
@@ -432,7 +438,7 @@ class DeploymentAgentService:
         )
         try:
             result = client.run_bash(post_install_command(remote_log))
-        except OrchestratorError as exc:
+        except _SESSION_ERRORS as exc:
             ctx.log(
                 f"session ended while launching — checking the script's log to see whether it "
                 f"started: {exc}",
@@ -462,7 +468,7 @@ class DeploymentAgentService:
             time.sleep(self._verify_delay)
             try:
                 text = self._read_remote(connector, host, creds, remote_log)
-            except OrchestratorError as exc:
+            except _SESSION_ERRORS as exc:
                 last = f"host not answering yet: {exc}"
                 continue
             if text is None:
@@ -508,7 +514,7 @@ class DeploymentAgentService:
                     raw = CPUSE(client, shell=client.shell).agent_build()
                 finally:
                     _close_quietly(client)
-            except OrchestratorError as exc:
+            except _SESSION_ERRORS as exc:
                 last = str(exc)
             else:
                 build = parse_agent_build(raw)
@@ -560,7 +566,7 @@ class DeploymentAgentService:
                 result = client.run_bash(f"rm -f {' '.join(shlex.quote(p) for p in paths)}")
             finally:
                 _close_quietly(client)
-        except OrchestratorError as exc:
+        except _SESSION_ERRORS as exc:
             ctx.log(f"cleanup: could not remove {joined}: {exc}", level="warning")
             return
         if result.ok:
