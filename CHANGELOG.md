@@ -9,6 +9,14 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.5
+
+**Plainer wording in the Update CPUSE Agent dialog.** The options now read
+"Install CPUSE Agent <build> from the package repo" and "Update from Check
+Point cloud", in the normal font rather than a filename and the raw clish
+command. The cloud option's note now says it doesn't end open clish sessions.
+The top box shows only the host's current agent build.
+
 ## v1.6.4
 
 **More space in the Update CPUSE Agent dialog.** The update options no longer

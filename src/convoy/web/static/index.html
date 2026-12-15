@@ -813,16 +813,14 @@
     <div id="agent-update-subject" class="confirm-subject"></div>
     <div class="radio-option">
       <input type="radio" name="agent-update-source" id="agent-update-source-package" value="package" checked>
-      <label for="agent-update-source-package">Install from the package repo:
-        <span id="agent-update-package" class="mono"></span><br>
+      <label for="agent-update-source-package"><span id="agent-update-package"></span><br>
         <span class="muted">Also restarts clish and confd on the host, ending any open clish sessions there (sk92449).</span>
       </label>
     </div>
     <div class="radio-option">
       <input type="radio" name="agent-update-source" id="agent-update-source-cloud" value="cloud">
-      <label for="agent-update-source-cloud">Update from Check Point's cloud:
-        <span class="mono">installer agent update not-interactive</span><br>
-        <span class="muted">The host fetches the newest agent itself, so it needs internet access.</span>
+      <label for="agent-update-source-cloud">Update from Check Point cloud<br>
+        <span class="muted">The host fetches the newest agent itself, so it needs internet access. Open clish sessions on the host are not ended.</span>
       </label>
     </div>
     <p class="hint">No reboot, and firewall traffic is unaffected. The host's details refresh when the job ends.</p>

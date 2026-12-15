@@ -2906,22 +2906,21 @@ let _agentUpdateResolve = null;
 // `pkg` is the newest stored agent package (or null). Installing it is only
 // offered when it's newer than the host's agent; otherwise the option is
 // disabled and the cloud update is the only choice.
-function openAgentUpdateModal({ name, current, pkg, envNewest }) {
+function openAgentUpdateModal({ name, current, pkg }) {
   if (_agentUpdateResolve) closeAgentUpdateModal(null);
   document.getElementById("agent-update-title").textContent = `Update CPUSE Agent on ${name}?`;
   document.getElementById("agent-update-subject").textContent =
-    `Currently running CPUSE Agent ${current ?? "?"}` +
-    (envNewest != null && current != null && envNewest > current
-      ? ` — another host in this environment runs ${envNewest}` : "");
+    `Currently running CPUSE Agent ${current ?? "?"}`;
   const repoNewer = pkg != null && current != null && pkg.da_build > current;
   const pkgRadio = document.getElementById("agent-update-source-package");
   pkgRadio.disabled = !repoNewer;
   pkgRadio.closest(".radio-option").classList.toggle("disabled", !repoNewer);
   document.getElementById("agent-update-package").textContent = !pkg
-    ? "no agent package is stored"
+    ? "Install from the package repo (no agent package is stored)"
     : repoNewer
-      ? `CPUSE Agent ${pkg.da_build} (${pkg.filename})`
-      : `the newest stored, CPUSE Agent ${pkg.da_build}, isn't newer than this host's`;
+      ? `Install CPUSE Agent ${pkg.da_build} from the package repo`
+      : `Install from the package repo (the newest stored, CPUSE Agent ${pkg.da_build}, ` +
+        "isn't newer than this host's)";
   document.getElementById(repoNewer ? "agent-update-source-package" : "agent-update-source-cloud")
     .checked = true;
   document.getElementById("agent-update-modal").classList.remove("hidden");
@@ -2954,7 +2953,7 @@ async function upgradeAgent(kind, name, stateRow) {
   const link = stateRow.querySelector(".srv-agent-upgrade-link");
   const pkg = newestAgentPackage();
   const current = rowAgentBuild(stateRow);
-  const source = await openAgentUpdateModal({ name, current, pkg, envNewest: envNewestAgentBuild() });
+  const source = await openAgentUpdateModal({ name, current, pkg });
   if (source === null) return;
   const cloud = source === "cloud";
   // The package install's sk92449 steps are expert-mode commands; the cloud
