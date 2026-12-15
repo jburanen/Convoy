@@ -9,6 +9,32 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.5.1
+
+**Small screens get a warning.** Convoy's UI is built for a desktop-sized
+display and deliberately doesn't scale down. Below 900 px wide (phones, small
+windows) a banner above the header now says so and suggests a larger screen.
+Dismissing it hides it for the rest of that browser tab's session.
+
+**Fixed: a completed install could be marked failed by the host's reboot.**
+After CPUSE reports a package Installed, Convoy reconnects to copy CPUSE's
+install log into the job. When the host began its post-install reboot
+between that connect and the read (typically while entering expert mode),
+the dropped session failed the whole job, though the install had succeeded.
+The log capture is best-effort: a drop there is now a warning, and the job
+succeeds.
+
+**Fixed: an install CPUSE rolled back stayed "running" for hours.** When a
+component of a bundle fails mid-install, CPUSE undoes it and the package
+goes from "Installing (NN%)" back to "Imported". Once an install has shown
+a percentage Convoy waits without a stall limit, so it kept polling that
+unchanging "Imported" until the 4-hour ceiling, holding the host's lock
+the whole time. A return to "Imported" after progress now fails the job
+at once, saying CPUSE rolled the install back and to check its
+installation log before retrying. That log is captured into the job too:
+when `show installer package` doesn't name one, Convoy takes the newest
+`install_*.log` in `/opt/CPInstLog` written since the install started.
+
 ## v1.5.0
 
 **Jobs that can safely overlap now run together, and the rest are refused.**

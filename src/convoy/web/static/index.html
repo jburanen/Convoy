@@ -35,6 +35,13 @@
      or hides. updateHeaderScrolled() (app.js) still adds/removes
      header.scrolled, but that now drives only the fade strip beneath the tab
      bar (header.scrolled::after in app.css). -->
+<!-- Small-screen warning: shown by a media query in app.css (no JS needed to
+     show it), dismissible for the rest of the tab session (app.js). The UI is
+     built for a desktop-sized display by design and isn't made responsive. -->
+<div id="small-screen-warning" role="note">
+  <span>Convoy is designed for a desktop-sized display and doesn't scale down to phones or small windows. Use a larger screen for the best experience.</span>
+  <button type="button" id="small-screen-dismiss" class="small secondary">Dismiss</button>
+</div>
 <header>
   <div id="header-top">
     <img src="/favicon.svg" alt="" id="header-logo" width="46" height="46">

@@ -6287,6 +6287,19 @@ async function pollJobs() {
 
 /* ---------- boot ---------- */
 
+// Small-screen warning: CSS decides when it shows (a media query); this only
+// remembers a dismissal for the rest of the tab session, so it comes back on
+// the next visit as a reminder.
+(function initSmallScreenWarning() {
+  const KEY = "smallScreenWarningDismissed";
+  const box = document.getElementById("small-screen-warning");
+  if (sessionStorage.getItem(KEY)) box.classList.add("dismissed");
+  document.getElementById("small-screen-dismiss").addEventListener("click", () => {
+    box.classList.add("dismissed");
+    sessionStorage.setItem(KEY, "1");
+  });
+})();
+
 (async function init() {
   initTabs();
   renderPanelHelp();

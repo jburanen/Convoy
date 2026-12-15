@@ -609,6 +609,24 @@ button.link-btn.danger-link { color: var(--danger); font-weight: 600; }
 .muted { color: var(--muted); font-size: 0.85rem; }
 .hidden { display: none; }
 
+/* Small-screen warning (index.html): only below a desktop-ish width, and
+   gone once dismissed (app.js adds .dismissed). */
+#small-screen-warning { display: none; }
+@media (max-width: 900px) {
+  #small-screen-warning:not(.dismissed) {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.6rem 0.9rem;
+    background: var(--panel);
+    border-bottom: 2px solid var(--warn);
+    color: var(--warn);
+    font-size: 0.9rem;
+  }
+  #small-screen-warning span { flex: 1; min-width: 0; }
+  #small-screen-warning button { flex-shrink: 0; }
+}
+
 /* long hashes: keep the table sane, full value in the title tooltip */
 .clip {
   max-width: 10rem;

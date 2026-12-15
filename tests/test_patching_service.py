@@ -978,6 +978,144 @@ def test_install_job_logs_raw_command_output_and_poll_detail(
     assert store.get_job(job.id).install_log_path == "/var/log/x"
 
 
+def test_install_fails_promptly_when_cpuse_rolls_back_to_imported(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    """Seen live: a component of a Jumbo bundle failed mid-install and CPUSE
+    rolled the bundle back, so Status went Installing (14%) -> Imported. Once
+    a percentage has been seen the wait is uncapped, so the job polled that
+    unchanging "Imported" for hours instead of failing."""
+    transport = FakeTransport(
+        responses={
+            "show installer package ": [
+                "Status:           Imported",
+                "Status:           Installing (7%)",
+                "Status:           Installing (14%)",
+                "Status:           Imported",
+                # Never reached: the job must stop at the rollback, not keep
+                # polling until this eventually turns up.
+                "Status:           Installed",
+            ],
+            # The rolled-back detail names no log, so the job looks for the
+            # one CPUSE wrote during the install and captures that.
+            "find /opt/CPInstLog ": "/opt/CPInstLog/install_CPUpdates_BUNDLE_X_3.log\n",
+            "head -c ": "Run complete, return value: 10022\n------ Uninstalling:  ------\n",
+        }
+    )
+    _assign(store, inventory, "mgmt-01")
+    registry = EnvironmentRegistry()
+    registry.add("default", HostConnector(inventory, creds, make_factory(transport)))
+    service = PatchingService(
+        registry=registry,
+        packages=packages,
+        runner=JobRunner(store),
+        vault=JobCredentialVault(),
+        store=store,
+        install_verify_attempts=50,
+        install_verify_delay=0,
+    )
+
+    job = service.submit_install(
+        "default", "mgmt-01", "Check_Point_R81_20_T89", confirmed=True, verify_first=False
+    )
+    _run(service)
+
+    finished = store.get_job(job.id)
+    assert finished.status is JobStatus.FAILED
+    assert "last status: 'Imported'" in (finished.error or "")
+    messages = " | ".join(e.message for e in store.events(job.id))
+    assert "CPUSE rolled the install back" in messages
+    polls = [c for c in transport.commands if "show installer package " in c]
+    assert len(polls) == 4
+    assert finished.install_log_path == "/opt/CPInstLog/install_CPUpdates_BUNDLE_X_3.log"
+    assert "return value: 10022" in (finished.install_log or "")
+    find = next(c for c in transport.commands if c.startswith("find /opt/CPInstLog "))
+    assert "-mmin -" in find  # bounded to this install, not just any old log
+
+
+def test_rolled_back_install_without_a_findable_log_still_fails_cleanly(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    transport = FakeTransport(
+        responses={
+            "show installer package ": [
+                "Status:           Installing (7%)",
+                "Status:           Imported",
+            ],
+            "find /opt/CPInstLog ": "",
+        }
+    )
+    _assign(store, inventory, "mgmt-01")
+    registry = EnvironmentRegistry()
+    registry.add("default", HostConnector(inventory, creds, make_factory(transport)))
+    service = PatchingService(
+        registry=registry,
+        packages=packages,
+        runner=JobRunner(store),
+        vault=JobCredentialVault(),
+        store=store,
+        install_verify_attempts=50,
+        install_verify_delay=0,
+    )
+
+    job = service.submit_install(
+        "default", "mgmt-01", "Check_Point_R81_20_T89", confirmed=True, verify_first=False
+    )
+    _run(service)
+
+    finished = store.get_job(job.id)
+    assert finished.status is JobStatus.FAILED
+    assert finished.install_log is None
+    messages = " | ".join(e.message for e in store.events(job.id))
+    assert "no installation log written during this install found" in messages
+    assert not any(c.startswith("head -c ") for c in transport.commands)
+
+
+def test_install_succeeds_when_the_host_reboots_during_log_capture(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    """A reboot-required install can take the host down right after CPUSE
+    reports Installed: the connect for the log capture succeeds, then the
+    session drops while reading the log (seen live during expert escalation).
+    That marked a completed install FAILED; the capture is best-effort."""
+
+    class RebootingTransport(FakeTransport):
+        def run_bash(self, command: str, *, timeout: float | None = None):  # type: ignore[no-untyped-def]
+            if command.startswith("head -c "):
+                raise TransportError("SSH channel closed while waiting for the expert prompt")
+            return super().run_bash(command, timeout=timeout)
+
+    transport = RebootingTransport(
+        responses={
+            "show installer package ": "Status:           Installed\nInstallation log: /var/log/x",
+        }
+    )
+    _assign(store, inventory, "mgmt-01")
+    registry = EnvironmentRegistry()
+    registry.add("default", HostConnector(inventory, creds, make_factory(transport)))
+    service = PatchingService(
+        registry=registry,
+        packages=packages,
+        runner=JobRunner(store),
+        vault=JobCredentialVault(),
+        store=store,
+        install_verify_attempts=2,
+        install_verify_delay=0,
+    )
+
+    job = service.submit_install(
+        "default", "mgmt-01", "Check_Point_R81_20_T89", confirmed=True, verify_first=False
+    )
+    _run(service)
+
+    finished = store.get_job(job.id)
+    assert finished.status is JobStatus.SUCCEEDED, finished.error
+    messages = " | ".join(e.message for e in store.events(job.id))
+    assert "could not read installation log at /var/log/x (the host may be rebooting)" in messages
+    assert "confirmed: package is installed" in messages
+    assert finished.install_log is None
+
+
 def test_install_job_surfaces_cpuse_progress_as_the_output_headline(
     store: Store,
     creds: CredentialStore,

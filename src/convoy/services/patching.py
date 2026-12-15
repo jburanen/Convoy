@@ -130,6 +130,15 @@ JOB_UNINSTALL = "cpuse.uninstall"
 # Generous cap on captured install-log content — CPUSE logs are normally KBs,
 # this just bounds a pathological case from bloating the DB / archive file.
 _INSTALL_LOG_MAX_BYTES = 2 * 1024 * 1024
+# Where CPUSE writes its per-install logs (install_<product>_<name>_<n>.log).
+_CPUSE_INSTALL_LOG_DIR = "/opt/CPInstLog"
+
+
+def _usable_log_path(path: str | None) -> bool:
+    """An absolute path, not CPUSE's "N/A" placeholder or an empty field."""
+    path = (path or "").strip()
+    return bool(path) and path.upper() != "N/A" and path.startswith("/")
+
 
 # Pre-import disk space requirements, as a multiple of the package's own size
 # (operator-specified, 2026-07-23). /var/log is where the package stages and
@@ -966,6 +975,7 @@ class PatchingService:
             # install command itself can sit for a while, and a blank Output
             # column there reads as nothing happening.
             ctx.set_status("installing")
+            install_started = time.monotonic()
             output = cpuse.install(package_id)
             if output:
                 ctx.log(f"installer install output:\n{output}")
@@ -977,8 +987,16 @@ class PatchingService:
             client.close()
 
         installed, last_detail = self._wait_until_installed(connector, host, creds, package_id, ctx)
-        if last_detail.installation_log:
-            self._capture_install_log(connector, host, creds, last_detail.installation_log, ctx)
+        log_path: str | None = last_detail.installation_log
+        if not installed and not _usable_log_path(log_path):
+            # A rolled-back install is when the log matters most, and the
+            # package detail may not name it then. Find the one CPUSE wrote
+            # during this job instead.
+            log_path = self._find_recent_install_log(
+                connector, host, creds, time.monotonic() - install_started, ctx
+            )
+        if log_path:
+            self._capture_install_log(connector, host, creds, log_path, ctx)
         if not installed:
             raise CPUSEError(
                 f"{package_id} does not show as Installed via `show installer package "
@@ -1227,6 +1245,22 @@ class PatchingService:
                     ctx.log(f"install complete:\n{detail.raw}")
                     return True, last_detail
 
+                if uncapped and detail.status.strip().lower().startswith("imported"):
+                    # Back to Imported after real progress: CPUSE hit a failure
+                    # partway (a component install returned non-zero) and rolled
+                    # the bundle back. Without this the uncapped wait below kept
+                    # polling an unchanging "Imported" for install_max_seconds,
+                    # so a failed install sat RUNNING for hours.
+                    ctx.log(f"status: {detail.status}")
+                    ctx.log(
+                        f"{package_id} went back to {detail.status!r} after installing had "
+                        "started — CPUSE rolled the install back. Its installation log on the "
+                        "host says which component failed; the rollback may still be "
+                        "finishing, so check it before retrying.",
+                        level="error",
+                    )
+                    return False, last_detail
+
                 if detail.status != last_logged_status:
                     ctx.log(f"status: {detail.status}")
                     # Same headline mechanism the SCP/upload reporters and Spark
@@ -1276,9 +1310,9 @@ class PatchingService:
         path is worthless for later troubleshooting. Best-effort: a failure
         here is a warning, not a job failure, since the install itself has
         already succeeded or failed independently of this."""
-        path = path.strip()
-        if not path or path.upper() == "N/A" or not path.startswith("/"):
+        if not _usable_log_path(path):
             return
+        path = path.strip()
         try:
             client = connector.connect(host, creds)
         except OrchestratorError as exc:
@@ -1291,6 +1325,16 @@ class PatchingService:
             # head -c fetches one byte more than the cap so we can still tell
             # whether truncation happened.
             result = client.run_bash(f"head -c {_INSTALL_LOG_MAX_BYTES + 1} {shlex.quote(path)}")
+        except OrchestratorError as exc:
+            # The connect above can succeed moments before a reboot-required
+            # install takes the host down, so the session (typically while
+            # escalating to expert mode) drops here. That failed an install
+            # that had already completed; it is as best-effort as the connect.
+            ctx.log(
+                f"could not read installation log at {path} (the host may be rebooting): {exc}",
+                level="warning",
+            )
+            return
         finally:
             client.close()
         if not result.ok:
@@ -1304,3 +1348,42 @@ class PatchingService:
             )
         self._store.set_install_log(ctx.job.id, text, path)
         ctx.log(f"captured installation log from {path} ({len(text)} bytes)")
+
+    def _find_recent_install_log(
+        self,
+        connector: HostConnector,
+        host: Host,
+        creds: CredentialBundle | None,
+        elapsed_seconds: float,
+        ctx: JobContext,
+    ) -> str | None:
+        """The newest CPUSE install log modified since this job's install
+        started, for when `show installer package` doesn't name one (as after
+        a rollback to Imported). The window is relative (find -mmin), so the
+        host's clock needn't match ours. Best-effort like the capture itself:
+        returns None, with a warning, rather than failing anything."""
+        minutes = int(elapsed_seconds // 60) + 2  # whole minutes, plus slack
+        command = (
+            f"find {_CPUSE_INSTALL_LOG_DIR} -maxdepth 1 -type f -name 'install_*.log' "
+            f"-mmin -{minutes} -printf '%T@ %p\\n' 2>/dev/null "
+            "| sort -rn | head -1 | cut -d' ' -f2-"
+        )
+        try:
+            client = connector.connect(host, creds)
+            try:
+                result = client.run_bash(command)
+            finally:
+                client.close()
+        except OrchestratorError as exc:
+            ctx.log(f"could not look for the installation log: {exc}", level="warning")
+            return None
+        path = result.stdout.strip() if result.ok else ""
+        if not path.startswith(f"{_CPUSE_INSTALL_LOG_DIR}/"):
+            ctx.log(
+                f"no installation log written during this install found in "
+                f"{_CPUSE_INSTALL_LOG_DIR}",
+                level="warning",
+            )
+            return None
+        ctx.log(f"installation log not named by CPUSE; using the newest one, {path}")
+        return path
