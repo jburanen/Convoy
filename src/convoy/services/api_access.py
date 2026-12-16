@@ -23,7 +23,7 @@ sessions, not firewall policy enforcement).
 operator click needed. ``submit_repair()`` mutates a production server's API
 settings and forces a brief restart, so it stays confirm-gated (preview then
 Run, same pattern as ``PrimaryConnectService``) and runs as its own
-``JobRunner`` job (``prov.repair_api_access``, audited via ``ctx.log``) —
+``JobRunner`` job (``prov.apirepair``, audited via ``ctx.log``) —
 deliberately not folded into ``PrimaryConnectService``'s own mgmt_cli session."""
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ from .provisioning import (
     render_set_api_settings_command,
 )
 
-JOB_REPAIR_API_ACCESS = "prov.repair_api_access"
+JOB_REPAIR_API_ACCESS = "prov.apirepair"
 
 __all__ = [
     "JOB_REPAIR_API_ACCESS",

@@ -50,7 +50,7 @@ from .common import (
 )
 from .patching import ProgressReporter
 
-JOB_PKG_PUSH_TO_REPO = "pkgs.push_to_repo"
+JOB_PKG_PUSH_TO_REPO = "pkgs.push"
 
 # Task statuses observed/documented for add-repository-package's show-task
 # polling. Check Point's own extracted docs list two different, inconsistent

@@ -121,13 +121,13 @@ def test_the_job_kinds_that_trigger_a_refresh() -> None:
     # Guards the frontend's STATE_REFRESH_JOB_KINDS mirror in app.js.
     assert set(REFRESH_AFTER_JOB_KINDS) == {
         "cpuse.import",
-        "cpuse.import_cloud",
+        "cpuse.cloudimport",
         "cpuse.install",
         "cpuse.uninstall",
         "spark.scp",
         "spark.install",
-        "pkgs.push_to_repo",
-        "prov.connect_primary",
+        "pkgs.push",
+        "prov.connect",
     }
 
 

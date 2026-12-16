@@ -665,6 +665,16 @@ _MIGRATIONS: tuple[str, ...] = (
     """
     ALTER TABLE server_state ADD COLUMN ping_ok INTEGER;
     """,
+    # v35: the last job kinds with underscores got short names, like v33's
+    # cpuse.daupgrade; carry recorded jobs over so filters and history agree.
+    """
+    UPDATE jobs SET kind = 'cpuse.cloudimport' WHERE kind = 'cpuse.import_cloud';
+    UPDATE jobs SET kind = 'pkgs.push' WHERE kind = 'pkgs.push_to_repo';
+    UPDATE jobs SET kind = 'prov.bootstrap' WHERE kind = 'prov.bootstrap_mgmt';
+    UPDATE jobs SET kind = 'prov.connect' WHERE kind = 'prov.connect_primary';
+    UPDATE jobs SET kind = 'prov.apirepair' WHERE kind = 'prov.repair_api_access';
+    UPDATE jobs SET kind = 'prov.s1c' WHERE kind = 'prov.connect_s1c';
+    """,
 )
 
 

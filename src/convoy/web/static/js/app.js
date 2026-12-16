@@ -5345,7 +5345,7 @@ document.getElementById("cdt-execute").addEventListener("click", async () => {
 
 /* ---------- 4. packages ---------- */
 
-// filename -> display text ("queued" / "NN%") for an in-flight pkgs.push_to_repo
+// filename -> display text ("queued" / "NN%") for an in-flight pkgs.push
 // job, kept live by refreshPushProgress() (called from pollJobs()) by reading
 // the job's own log lines — see ProgressReporter in services/patching.py,
 // which logs "upload progress: NN%" at ~10% steps during the SFTP transfer.
@@ -5368,7 +5368,7 @@ function applyPushProgress(row, filename) {
   }
 }
 
-// Polls the log of every currently-running pkgs.push_to_repo job for its
+// Polls the log of every currently-running pkgs.push job for its
 // latest "upload progress: NN%" line (see ProgressReporter, ~10% steps) and
 // reflects it on the matching package row. Called from pollJobs() so it rides
 // the same 2.5s cadence as everything else there — no separate timer.
@@ -5915,15 +5915,15 @@ const openJobLogs = new Set(); // job ids whose progress log is expanded
 // outcome (services/da_upgrade.py) and are listed here only for the reload on
 // finish.
 const STATE_REFRESH_JOB_KINDS = [
-  "cpuse.import", "cpuse.import_cloud", "cpuse.install", "cpuse.uninstall",
-  "cpuse.daupgrade", "cpuse.dacloud", "spark.scp", "spark.install", "pkgs.push_to_repo", "prov.connect_primary",
+  "cpuse.import", "cpuse.cloudimport", "cpuse.install", "cpuse.uninstall",
+  "cpuse.daupgrade", "cpuse.dacloud", "spark.scp", "spark.install", "pkgs.push", "prov.connect",
 ];
 // pkgs.* (services/pkgs_ops.py) executes immediately, so its own call sites
 // already reload the Packages table directly — this only exists as a
 // fallback for another tab/session polling in the narrow window between a
 // job's insert and its (near-instant) finish.
 const PKGS_JOB_KINDS = [
-  "pkgs.upload", "pkgs.keep", "pkgs.notkeep", "pkgs.delete", "pkgs.push_to_repo",
+  "pkgs.upload", "pkgs.keep", "pkgs.notkeep", "pkgs.delete", "pkgs.push",
 ];
 // cred.* (services/cred_ops.py) executes immediately, so its own call sites
 // already reload the Credentials table directly — this only exists as a
@@ -5940,7 +5940,7 @@ const PROV_JOB_KINDS = ["prov.add", "prov.edit", "prov.delete"];
 // key) — its own call site (the confirm modal's Run handler) already reloads
 // both directly; this is the same "other tab/session" fallback as
 // CRED_JOB_KINDS above.
-const CONNECT_PRIMARY_JOB_KIND = "prov.connect_primary";
+const CONNECT_PRIMARY_JOB_KIND = "prov.connect";
 const lastJobStatus = new Map();
 const TERMINAL_JOB_STATUSES = ["succeeded", "failed", "cancelled", "interrupted", "timed_out"];
 
@@ -5990,11 +5990,11 @@ function renderJobRow(row, job) {
   // Give them a synthetic "Packages" env label; the Output column stays the
   // normal outcome text like every other job kind.
   const isPkgs = job.kind.startsWith("pkgs.");
-  // pkgs.push_to_repo is the one pkgs.* kind that IS scoped to a real host —
+  // pkgs.push is the one pkgs.* kind that IS scoped to a real host —
   // submit_push_to_repo() targets the environment's primary management
   // server (services/pkg_repo_ops.py), unlike upload/keep/notkeep/delete
   // whose target is a filename. Show that host rather than blanking it.
-  const isPkgsWithHostTarget = job.kind === "pkgs.push_to_repo";
+  const isPkgsWithHostTarget = job.kind === "pkgs.push";
   // Every other kind — including cred.* and prov.* — DOES act on a real
   // environment (a credential set or server/firewall belonging to it), so
   // the Env column always shows the actual environment name for them
@@ -6005,7 +6005,7 @@ function renderJobRow(row, job) {
   // width. There is exactly one tenant per Smart-1 Cloud environment, so the
   // environment name names it just as precisely; the hostname stays one hover
   // away in the cell's title (operator-directed, 2026-08-28).
-  const isS1cConnect = job.kind === "prov.connect_s1c";
+  const isS1cConnect = job.kind === "prov.s1c";
   const targetCell = row.querySelector(".job-target");
   targetCell.textContent = isS1cConnect
     ? (job.environment ?? job.target ?? "")
@@ -6525,7 +6525,7 @@ async function pollJobs() {
     for (const id of lastJobStatus.keys()) if (!currentIds.has(id)) lastJobStatus.delete(id);
 
     const activePush = jobs.filter(
-      (j) => j.kind === "pkgs.push_to_repo" && (j.status === "pending" || j.status === "running"),
+      (j) => j.kind === "pkgs.push" && (j.status === "pending" || j.status === "running"),
     );
     if (activePush.length || pkgPushProgress.size) await refreshPushProgress(activePush);
 

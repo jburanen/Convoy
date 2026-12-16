@@ -55,7 +55,7 @@ from .provisioning import REDACTED_HASH, render_gaia_user_commands
 
 logger = get_logger(__name__)
 
-JOB_BOOTSTRAP_MGMT = "prov.bootstrap_mgmt"
+JOB_BOOTSTRAP_MGMT = "prov.bootstrap"
 
 __all__ = ["JOB_BOOTSTRAP_MGMT", "MgmtBootstrapService"]
 

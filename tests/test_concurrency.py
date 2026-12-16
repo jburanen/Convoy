@@ -91,9 +91,9 @@ def test_two_management_servers_never_install_together() -> None:
 
 def test_management_api_users_share_but_a_restart_or_primary_reboot_excludes_them() -> None:
     bootstrap = plan_locks("cred.bootstrap", ENV, FW_SOLO)
-    push = plan_locks("pkgs.push_to_repo", ENV, MGMT1)
+    push = plan_locks("pkgs.push", ENV, MGMT1)
     assert not conflicts(bootstrap, push)
-    assert conflicts(bootstrap, plan_locks("prov.repair_api_access", ENV, MGMT1))
+    assert conflicts(bootstrap, plan_locks("prov.apirepair", ENV, MGMT1))
     assert conflicts(bootstrap, plan_locks("cpuse.install", ENV, MGMT1))
     # A secondary's install doesn't touch the primary's API.
     assert not conflicts(bootstrap, plan_locks("cpuse.install", ENV, MGMT2))
@@ -112,7 +112,7 @@ def test_cdt_fleet_jobs_lock_their_candidates() -> None:
 
 def test_aliases_lock_extra_names() -> None:
     by_ip = plan_locks(
-        "prov.bootstrap_mgmt", ENV, HostFacts(name="192.0.2.10", is_mgmt=True), aliases=["mgmt-01"]
+        "prov.bootstrap", ENV, HostFacts(name="192.0.2.10", is_mgmt=True), aliases=["mgmt-01"]
     )
     assert conflicts(by_ip, plan_locks("cpuse.import", ENV, MGMT1))
 

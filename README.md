@@ -162,7 +162,6 @@ These gates define the major version releases - the milestones may change in the
 🤞 Add syslog output  
 🤞 Use ICMP ping for job status monitoring where the host answers it (e.g. Spark's reboot wait, which currently probes the SSH port over TCP), now that each refresh records whether ping works  
 ✨ Prune/mask Spark job output to only relevant lines  
-✨ Rename the remaining job types to short names without underscores (cpuse.import_cloud, pkgs.push_to_repo, prov.bootstrap_mgmt, prov.connect_primary, prov.repair_api_access), with a migration for existing jobs  
 
 Shipped fixes are documented in [CHANGELOG.md](CHANGELOG.md) — an item closed here moves into that file under the version that resolves it.  
 

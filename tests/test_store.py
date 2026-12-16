@@ -688,3 +688,51 @@ def test_server_state_round_trips_ping_ok(tmp_path: Path) -> None:
         )
         cached = store.get_server_state("default", "fw-01")
         assert cached is not None and cached.ping_ok is value
+
+
+def test_v34_database_renames_the_remaining_underscored_job_kinds(tmp_path: Path) -> None:
+    import sqlite3
+
+    renames = {
+        "cpuse.import_cloud": "cpuse.cloudimport",
+        "pkgs.push_to_repo": "pkgs.push",
+        "prov.bootstrap_mgmt": "prov.bootstrap",
+        "prov.connect_primary": "prov.connect",
+        "prov.repair_api_access": "prov.apirepair",
+        "prov.connect_s1c": "prov.s1c",
+        "cpuse.import": "cpuse.import",  # untouched
+    }
+    path = tmp_path / "orch.db"
+    conn = sqlite3.connect(path)
+    for script in _MIGRATIONS[:34]:
+        conn.executescript(script)
+    conn.execute("PRAGMA user_version = 34")
+    for i, old in enumerate(renames):
+        conn.execute(
+            "INSERT INTO jobs (id, kind, target, params, status, created_at) "
+            "VALUES (?, ?, 'fw-01', '{}', 'succeeded', '2026-12-15T00:00:00Z')",
+            (f"j{i}", old),
+        )
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    for i, new in enumerate(renames.values()):
+        assert store.get_job(f"j{i}").kind == new
+
+
+def test_job_kinds_are_short_and_have_no_underscores() -> None:
+    """Every JOB_* kind a service defines (a project naming rule)."""
+    import importlib
+    import pkgutil
+
+    import convoy.services
+
+    kinds = {
+        value
+        for info in pkgutil.iter_modules(convoy.services.__path__)
+        for name, value in vars(importlib.import_module(f"convoy.services.{info.name}")).items()
+        if name.startswith("JOB_") and isinstance(value, str)
+    }
+    assert "cpuse.import" in kinds and "prov.apirepair" in kinds
+    assert [k for k in kinds if "_" in k] == []

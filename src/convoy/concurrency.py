@@ -69,10 +69,10 @@ class JobClass(StrEnum):
 
 JOB_CLASSES: Mapping[str, JobClass] = {
     "cpuse.import": JobClass.TRANSFER,
-    "cpuse.import_cloud": JobClass.TRANSFER,
+    "cpuse.cloudimport": JobClass.TRANSFER,
     "spark.scp": JobClass.TRANSFER,
     "cdt.stage": JobClass.TRANSFER,
-    "pkgs.push_to_repo": JobClass.TRANSFER,
+    "pkgs.push": JobClass.TRANSFER,
     # Uploads a (small) Deployment Agent package; restarts CPUSE but never
     # reboots, so the host lock alone covers it — no reboot group.
     "cpuse.daupgrade": JobClass.TRANSFER,
@@ -88,8 +88,8 @@ JOB_CLASSES: Mapping[str, JobClass] = {
 # so the host lock alone already covers them.
 _REBOOT_GROUP_KINDS = frozenset({"cpuse.install", "cpuse.uninstall"})
 _FLEET_KINDS = frozenset({"cdt.prepare", "cdt.execute"})
-_MGMT_API_SHARED = frozenset({"pkgs.push_to_repo", "prov.connect_primary", "cred.bootstrap"})
-_MGMT_API_EXCLUSIVE = frozenset({"prov.repair_api_access"})
+_MGMT_API_SHARED = frozenset({"pkgs.push", "prov.connect", "cred.bootstrap"})
+_MGMT_API_EXCLUSIVE = frozenset({"prov.apirepair"})
 
 
 def job_class(kind: str) -> JobClass:

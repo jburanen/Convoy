@@ -50,7 +50,7 @@ from .environments import EnvironmentManager
 
 logger = get_logger(__name__)
 
-JOB_CONNECT_S1C = "prov.connect_s1c"
+JOB_CONNECT_S1C = "prov.s1c"
 
 # Every Smart-1 Cloud tenant is a subdomain of this one Check Point domain, so
 # the operator copies a prefix and we build the host. A prefix that already

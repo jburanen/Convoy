@@ -9,6 +9,23 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.11
+
+**Short job type names, with no underscores.** The last six job types with
+long names were renamed. Jobs already recorded are renamed too (store
+migration v35), so the Jobs tab's filters and history stay consistent.
+
+| Old | New |
+|---|---|
+| `cpuse.import_cloud` | `cpuse.cloudimport` |
+| `pkgs.push_to_repo` | `pkgs.push` |
+| `prov.bootstrap_mgmt` | `prov.bootstrap` |
+| `prov.connect_primary` | `prov.connect` |
+| `prov.repair_api_access` | `prov.apirepair` |
+| `prov.connect_s1c` | `prov.s1c` |
+
+A test now fails if any new job type has an underscore in its name.
+
 ## v1.6.10
 
 **Readable rpm output in the CPUSE agent update log.** rpm redraws its

@@ -133,7 +133,7 @@ __all__ = [
 ]
 
 JOB_IMPORT = "cpuse.import"
-JOB_IMPORT_CLOUD = "cpuse.import_cloud"
+JOB_IMPORT_CLOUD = "cpuse.cloudimport"
 JOB_INSTALL = "cpuse.install"
 JOB_UNINSTALL = "cpuse.uninstall"
 

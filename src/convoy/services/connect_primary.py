@@ -48,7 +48,7 @@ from .provisioning import (
 
 logger = get_logger(__name__)
 
-JOB_CONNECT_PRIMARY = "prov.connect_primary"
+JOB_CONNECT_PRIMARY = "prov.connect"
 
 __all__ = ["JOB_CONNECT_PRIMARY", "PrimaryConnectService"]
 

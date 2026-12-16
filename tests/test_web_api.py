@@ -1064,7 +1064,7 @@ def test_push_package_to_repo_starts_a_job(client: TestClient) -> None:
     resp = client.post("/api/env/default/packages/jhf.tgz/push-to-repo", json={})
     assert resp.status_code == 202, resp.text
     job = resp.json()
-    assert job["kind"] == "pkgs.push_to_repo"
+    assert job["kind"] == "pkgs.push"
     assert job["status"] == "pending"
 
 
@@ -1238,7 +1238,7 @@ def test_jobs_facets_and_filters(client: TestClient) -> None:
     # _upload_package() also runs a pkgs.upload job (target: the filename), so
     # these check "at least" rather than an exact set/list.
     facets = client.get("/api/jobs/facets").json()
-    assert {"cpuse.import", "cpuse.import_cloud"} <= set(facets["kinds"])
+    assert {"cpuse.import", "cpuse.cloudimport"} <= set(facets["kinds"])
     assert {"mgmt-01"} <= set(facets["targets"])
     assert facets["environments"] == ["default"]
     assert facets["statuses"] == ["succeeded"]
@@ -1456,7 +1456,7 @@ def test_bootstrap_mgmt_runs_commands_with_a_login_it_never_stores(
     assert resp.status_code == 202, resp.text
     job = _wait_for_job(client, resp.json()["id"])
     assert job["status"] == "succeeded", job["error"]
-    assert job["kind"] == "prov.bootstrap_mgmt" and job["target"] == "192.0.2.77"
+    assert job["kind"] == "prov.bootstrap" and job["target"] == "192.0.2.77"
     assert job["params"] == {"ssh_port": 22, "account_username": "svc-patch"}
     assert "clish -c 'add user svc-patch uid 0 homedir /home/svc-patch'" in transport.commands
     events = client.get(f"/api/jobs/{job['id']}/events").text
