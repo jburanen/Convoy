@@ -146,7 +146,7 @@ const PANEL_HELP = {
     title: "Jobs",
     brief:
       "Click a row to see its progress log or view installation logs for completed " +
-      "installs; Copy and Download above each log take it as shown. Running jobs can be " +
+      "installs; the copy and download icons in each log's top-right corner take it as shown. Running jobs can be " +
       "cancelled at the next safe point.",
     full:
       "Jobs older than a year are removed from this list, archived to " +

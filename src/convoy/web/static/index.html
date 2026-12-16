@@ -1651,8 +1651,10 @@
     <td colspan="8">
       <details class="job-install-log-details">
         <summary class="job-install-log-summary muted"></summary>
-        <div class="job-log-actions"><button type="button" class="link-btn job-log-copy" title="Copy this log to the clipboard">Copy</button><button type="button" class="link-btn job-log-download" title="Download this log as a text file">Download</button></div>
-        <pre class="job-install-log mono"></pre>
+        <div class="job-log-box">
+          <div class="job-log-actions"><button type="button" class="copy-icon job-log-copy" title="Copy this log to the clipboard" aria-label="Copy this log to the clipboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button><button type="button" class="copy-icon job-log-download" title="Download this log as a text file" aria-label="Download this log as a text file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg></button></div>
+          <pre class="job-install-log mono"></pre>
+        </div>
       </details>
     </td>
   </tr>
@@ -1717,12 +1719,14 @@
 </template>
 
 <!-- expandable per-job progress log; inserted after the clicked job row.
-     Copy/Download act on the log as shown (wireJobLogActions in app.js). -->
+     the Copy/Download icons at its top right act on the log as shown (wireJobLogActions in app.js). -->
 <template id="tpl-job-events">
   <tr class="job-events-row">
     <td colspan="8">
-      <div class="job-log-actions"><button type="button" class="link-btn job-log-copy" title="Copy this log to the clipboard">Copy</button><button type="button" class="link-btn job-log-download" title="Download this log as a text file">Download</button></div>
-      <pre class="job-events mono"></pre>
+      <div class="job-log-box">
+        <div class="job-log-actions"><button type="button" class="copy-icon job-log-copy" title="Copy this log to the clipboard" aria-label="Copy this log to the clipboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button><button type="button" class="copy-icon job-log-download" title="Download this log as a text file" aria-label="Download this log as a text file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg></button></div>
+        <pre class="job-events mono"></pre>
+      </div>
     </td>
   </tr>
 </template>

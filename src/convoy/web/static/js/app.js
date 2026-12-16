@@ -6109,8 +6109,7 @@ function wireJobLogActions(container, pre, jobId, which, ready = () => true) {
     if (!ready()) { toast("The log hasn't loaded yet."); return; }
     try {
       await copyText(pre.textContent);
-      copyBtn.textContent = "Copied";
-      setTimeout(() => { copyBtn.textContent = "Copy"; }, 1500);
+      flashCopied(copyBtn);
     } catch {
       toast("Clipboard unavailable — select and copy manually.", "error");
     }
