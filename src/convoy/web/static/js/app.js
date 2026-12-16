@@ -6103,6 +6103,13 @@ function downloadText(text, filename) {
 // log): both act on exactly the text shown. `ready()` says whether that text
 // is the log yet, rather than "loading…" or a load error.
 function wireJobLogActions(container, pre, jobId, which, ready = () => true) {
+  // Keep the icons the same distance from the scrollbar as from the top:
+  // its width (0 when the log doesn't scroll) feeds the CSS offset. The
+  // <pre>'s content box shrinks when a scrollbar appears, so this re-runs.
+  const box = pre.closest(".job-log-box");
+  new ResizeObserver(() => {
+    box.style.setProperty("--log-sbw", `${pre.offsetWidth - pre.clientWidth}px`);
+  }).observe(pre);
   const copyBtn = container.querySelector(".job-log-copy");
   copyBtn.addEventListener("click", async (ev) => {
     ev.stopPropagation();

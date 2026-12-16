@@ -9,6 +9,12 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.13
+
+**Even spacing for the job log icons.** The copy and download icons now sit
+as far from the log's scrollbar (or right edge, when the log doesn't scroll)
+as from its top.
+
 ## v1.6.12
 
 **Job log Copy and Download are icons inside the log box.** The text links

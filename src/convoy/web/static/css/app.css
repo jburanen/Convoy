@@ -444,13 +444,14 @@ tr.job-install-log-row td { padding-top: 0; padding-bottom: 0.5rem; }
 .job-install-log-summary { cursor: pointer; }
 /* Copy / Download icons inside the top-right corner of a job's log box
    (progress log and install log). They sit on the wrapper, not the scrolling
-   <pre>, so they stay put while the log scrolls; `right` leaves room for the
-   <pre>'s vertical scrollbar. */
+   <pre>, so they stay put while the log scrolls. The gap to the right edge
+   (or to the <pre>'s scrollbar, whose width wireJobLogActions measures into
+   --log-sbw) matches the gap above. */
 .job-log-box { position: relative; margin-top: 0.4rem; }
 .job-log-actions {
   position: absolute;
   top: 0.4rem;
-  right: 1.1rem;
+  right: calc(0.4rem + var(--log-sbw, 0px));
   z-index: 1;
   display: flex;
   gap: 0.35rem;
