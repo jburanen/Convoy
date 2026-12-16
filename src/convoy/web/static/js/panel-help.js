@@ -108,7 +108,9 @@ const PANEL_HELP = {
       "on any other host in this environment (all Gaia versions share one agent). It " +
       "installs the stored package when that's newer, or has the agent update itself from " +
       "Check Point's cloud (<span class=\"mono\">installer agent update</span>). Either way " +
-      "there's no reboot, and the server refreshes when done.",
+      "there's no reboot, and the server refreshes when done. Every refresh also pings the " +
+      "server from Convoy; a red <strong>Ping blocked</strong> link means it was reachable " +
+      "over SSH but didn't answer ping.",
   },
   firewalls: {
     title: "Firewalls",
@@ -127,7 +129,8 @@ const PANEL_HELP = {
       "demand with <strong>Refresh</strong>. An automatic refresh needs a stored credential " +
       "set; environments with credential storage disabled always refresh by hand. " +
       "<strong>Update CPUSE Agent</strong> works as on the Management tab; Spark firewalls " +
-      "have no CPUSE agent and never offer it.",
+      "have no CPUSE agent and never offer it. A red <strong>Ping blocked</strong> link " +
+      "means the last refresh reached the firewall but it didn't answer ping from Convoy.",
   },
   cdt: {
     title: "Firewall deployment (CDT)",
@@ -143,7 +146,8 @@ const PANEL_HELP = {
     title: "Jobs",
     brief:
       "Click a row to see its progress log or view installation logs for completed " +
-      "installs. Running jobs can be cancelled at the next safe point.",
+      "installs; Copy and Download above each log take it as shown. Running jobs can be " +
+      "cancelled at the next safe point.",
     full:
       "Jobs older than a year are removed from this list, archived to " +
       "<span class=\"mono\">{{archivePath}}</span>, and stored there for three additional years.",

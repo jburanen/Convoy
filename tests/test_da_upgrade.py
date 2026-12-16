@@ -13,7 +13,7 @@ from convoy.concurrency import JobClass, job_class
 from convoy.credentials import CredentialStore, JobCredentialVault
 from convoy.errors import InventoryError, PackageError, TransportError
 from convoy.inventory import Host, Inventory, Role, Site
-from convoy.jobs import JobRunner
+from convoy.jobs import JobContext, JobRunner
 from convoy.packages import PackageStore
 from convoy.services.common import EnvironmentRegistry, HostConnector
 from convoy.services.da_upgrade import (
@@ -126,7 +126,8 @@ def _service(
     transport: FakeTransport,
     refreshed: list[str] | None = None,
 ) -> DeploymentAgentService:
-    def refresh(env: str, host: str, creds: object) -> None:
+    def refresh(ctx: JobContext, host: str, creds: object) -> None:
+        ctx.log("refreshing detected state (fake)")
         if refreshed is not None:
             refreshed.append(host)
 

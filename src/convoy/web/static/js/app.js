@@ -1079,6 +1079,7 @@ document.addEventListener("keydown", (ev) => {
   closeUninstallModal();
   closeSparkMajorVersionModal(false);
   closeAgentUpdateModal(null);
+  closePingBlockedModal();
 });
 
 document.getElementById("env-add-form").addEventListener("submit", async (ev) => {
@@ -2775,6 +2776,9 @@ async function loadServers() {
       .querySelector(".srv-agent-upgrade-link")
       .addEventListener("click", () => upgradeAgent("servers", srv.name, stateRow));
     stateRow
+      .querySelector(".srv-ping-blocked-link")
+      .addEventListener("click", () => openPingBlockedModal(srv.name, srv.address));
+    stateRow
       .querySelector(".srv-accept-hostkey-link")
       .addEventListener("click", async () => {
         if (await acceptHostKey(srv.name)) {
@@ -2928,6 +2932,21 @@ function openAgentUpdateModal({ name, current, pkg }) {
   return new Promise((resolve) => { _agentUpdateResolve = resolve; });
 }
 
+function openPingBlockedModal(name, address) {
+  document.getElementById("ping-blocked-subject").textContent =
+    address && address !== name ? `${name} (${address})` : name;
+  document.getElementById("ping-blocked-modal").classList.remove("hidden");
+  document.getElementById("ping-blocked-ok").focus();
+}
+
+function closePingBlockedModal() {
+  document.getElementById("ping-blocked-modal").classList.add("hidden");
+}
+
+document.getElementById("ping-blocked-ok").addEventListener("click", closePingBlockedModal);
+document.getElementById("ping-blocked-close").addEventListener("click", closePingBlockedModal);
+onBackdropClick("ping-blocked-modal", closePingBlockedModal);
+
 function closeAgentUpdateModal(result) {
   const resolve = _agentUpdateResolve;
   if (!resolve) return;
@@ -3061,6 +3080,10 @@ function renderStateRow(stateRow, data, isSpark) {
   stateRow._agentIsSpark = !!isSpark;
   renderAgentLink(stateRow);
   rerenderAgentLinks(); // this host's build may change the environment's newest
+  // Only an explicit "no reply" — not "not tested" (null), and not a host
+  // that has never been refreshed.
+  stateRow.querySelector(".srv-ping-blocked-link").classList.toggle(
+    "hidden", !(data && data.checked_at && data.ping_ok === false));
   const summary = stateRow.querySelector(".srv-summary");
   const checked = stateRow.querySelector(".srv-checked");
   summary.replaceChildren();
@@ -3752,6 +3775,9 @@ async function loadFirewalls() {
     stateRow
       .querySelector(".srv-agent-upgrade-link")
       .addEventListener("click", () => upgradeAgent("firewalls", fw.name, stateRow));
+    stateRow
+      .querySelector(".srv-ping-blocked-link")
+      .addEventListener("click", () => openPingBlockedModal(fw.name, fw.address));
     stateRow
       .querySelector(".srv-bootstrap-creds-link")
       .addEventListener("click", () => openBootstrapCredsConfirm(fw.name, {
@@ -5991,6 +6017,9 @@ function renderJobRow(row, job) {
   // cell no longer prints.
   targetCell.title = isPkgs && !isPkgsWithHostTarget ? "" : (job.target ?? "");
   row.querySelector(".job-env").textContent = isPkgs ? "Packages" : (job.environment ?? "");
+  // For naming downloaded logs (jobLogFilename).
+  row.dataset.jobKind = job.kind ?? "";
+  row.dataset.jobTarget = job.target ?? "";
   row.querySelector(".job-user").textContent = job.username ?? "";
   const badge = row.querySelector(".job-status .badge");
   badge.textContent = job.status;
@@ -6048,6 +6077,51 @@ function renderJobRow(row, job) {
 // display only, since CPUSE may since have rotated or deleted that file —
 // so an operator can go find the original without digging through job
 // events. Older jobs captured before install_log_path existed just omit it.
+// "convoy-<kind>-<target>-<job id prefix>-<which>.log", reduced to characters
+// that are safe in a filename on any OS.
+function jobLogFilename(jobId, which) {
+  const row = document.querySelector(`#jobs-table tr.job-row[data-job-id="${jobId}"]`);
+  const parts = ["convoy", row?.dataset.jobKind, row?.dataset.jobTarget, jobId.slice(0, 8), which];
+  return parts
+    .filter(Boolean)
+    .join("-")
+    .replace(/[^A-Za-z0-9._-]+/g, "_") + ".log";
+}
+
+function downloadText(text, filename) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+// Copy/Download for a job log box (the progress log or a collected install
+// log): both act on exactly the text shown. `ready()` says whether that text
+// is the log yet, rather than "loading…" or a load error.
+function wireJobLogActions(container, pre, jobId, which, ready = () => true) {
+  const copyBtn = container.querySelector(".job-log-copy");
+  copyBtn.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    if (!ready()) { toast("The log hasn't loaded yet."); return; }
+    try {
+      await copyText(pre.textContent);
+      copyBtn.textContent = "Copied";
+      setTimeout(() => { copyBtn.textContent = "Copy"; }, 1500);
+    } catch {
+      toast("Clipboard unavailable — select and copy manually.", "error");
+    }
+  });
+  container.querySelector(".job-log-download").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!ready()) { toast("The log hasn't loaded yet."); return; }
+    downloadText(pre.textContent, jobLogFilename(jobId, which));
+  });
+}
+
 function syncInstallLogRow(row, job) {
   const jobId = row.dataset.jobId;
   let logRow = document.querySelector(`#jobs-table tr.job-install-log-row[data-job-id="${jobId}"]`);
@@ -6055,6 +6129,7 @@ function syncInstallLogRow(row, job) {
     if (!logRow) {
       logRow = el("tpl-job-install-log-row");
       logRow.dataset.jobId = jobId;
+      wireJobLogActions(logRow, logRow.querySelector(".job-install-log"), jobId, "install");
       // Below the command-output box when one is open, otherwise right
       // after the job row.
       const eventsRow = document.querySelector(`#jobs-table tr.job-events-row[data-job-id="${jobId}"]`);
@@ -6329,7 +6404,9 @@ async function toggleJobLog(jobId, row) {
 function buildJobLogRow(jobId) {
   const logRow = el("tpl-job-events");
   logRow.dataset.jobId = jobId;
-  logRow.querySelector(".job-events").textContent = "loading…";
+  const pre = logRow.querySelector(".job-events");
+  pre.textContent = "loading…";
+  wireJobLogActions(logRow, pre, jobId, "events", () => pre.dataset.loaded === "1");
   return logRow;
 }
 
@@ -6346,7 +6423,11 @@ async function refreshJobLogRow(jobId) {
   try {
     const events = await api(`/api/jobs/${jobId}/events`);
     text = events.map((e) => `${fmtTime(e.ts)}  [${e.level}]  ${e.message}`).join("\n") || "(no events yet)";
+    pre.dataset.loaded = "1";
   } catch (e) {
+    // A failed poll after the log loaded keeps the log on screen (and what
+    // Copy/Download take) rather than swapping it for the error.
+    if (pre.dataset.loaded === "1") return;
     text = "failed to load events: " + e.message;
   }
   if (text === pre.textContent) return;

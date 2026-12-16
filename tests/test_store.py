@@ -14,6 +14,7 @@ from convoy.store import (
     JobRecord,
     JobStatus,
     PackageRecord,
+    ServerStateRow,
     SessionRow,
     Store,
     utcnow,
@@ -676,3 +677,14 @@ def test_v32_database_renames_agent_upgrade_jobs_to_daupgrade(tmp_path: Path) ->
     store = Store(path)
     assert store.get_job("j1").kind == "cpuse.daupgrade"
     assert store.get_job("j2").kind == "cpuse.import"
+
+
+def test_server_state_round_trips_ping_ok(tmp_path: Path) -> None:
+    store = Store(tmp_path / "convoy.db")
+    store.insert_environment("default")
+    for value in (True, False, None):
+        store.upsert_server_state(
+            ServerStateRow(environment="default", host="fw-01", checked_at=utcnow(), ping_ok=value)
+        )
+        cached = store.get_server_state("default", "fw-01")
+        assert cached is not None and cached.ping_ok is value

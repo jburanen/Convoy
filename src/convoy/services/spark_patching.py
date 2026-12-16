@@ -97,6 +97,7 @@ from .common import (
     Transport,
     format_bytes,
     job_run_credentials,
+    ping_host,
     remote_free_bytes,
     require_expert_password,
     submit_host_job,
@@ -395,6 +396,7 @@ class SparkPatchingService:
                     version=version,
                     checked_at=utcnow(),
                     installable=existing.installable if existing else [],
+                    ping_ok=ping_host(host.address),
                 )
             )
             return version
@@ -663,6 +665,7 @@ class SparkPatchingService:
                 installable=installable,
                 installed=existing.installed if existing else [],
                 cluster_role=existing.cluster_role if existing else None,
+                ping_ok=existing.ping_ok if existing else None,
             )
         )
 
@@ -686,6 +689,7 @@ class SparkPatchingService:
                 installable=[p for p in existing.installable if p != package],
                 installed=existing.installed,
                 cluster_role=existing.cluster_role,
+                ping_ok=existing.ping_ok,
             )
         )
 

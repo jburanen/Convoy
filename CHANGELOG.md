@@ -9,6 +9,38 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.9
+
+**Every refresh is the same full refresh, and it now pings the host.** The
+Refresh link, the automatic refresh after a job, and the refresh each import,
+install, uninstall and CPUSE agent job runs on its target all run one full
+detect: version, JHF, agent build, packages, cluster role and ping. Before,
+the import jobs reused their own connection for a narrower query, and the
+manual import recheck skipped the imported-packages list.
+
+The ping is an ICMP echo sent from Convoy over an unprivileged ICMP socket, so
+the container needs no `ping` binary or extra capabilities. The result is
+stored with the host's other details (store migration v34). When the host was
+reachable for the refresh but didn't answer ping, a red **Ping blocked** link
+appears next to Refresh. It opens a dialog explaining that a firewall rule
+probably blocks ping from Convoy, and suggests permitting it. If Convoy can't
+send ICMP at all, the ping counts as not tested and no link appears. Job logs
+note the ping result after each refresh, as a warning when there's no reply.
+
+**Import jobs can be cancelled during the file copy.** Cancel used to wait
+until the whole package had been copied to the host. The copy now checks for a
+cancel request about once a second and stops part-way. The partial file is
+then deleted from the host's staging folder, and the same happens if the copy
+itself fails, so neither leaves a half-written package taking up disk space.
+
+**Copy and Download for job logs.** On the Jobs tab, a job's progress log and
+any install log collected from the host now have Copy and Download links
+above them. Both take the log exactly as shown. Downloads are named after the
+job's kind, target and ID (for example
+`convoy-cpuse.install-fw-01-1a2b3c4d-events.log`). A progress log that has
+loaded stays on screen if a later refresh fails, rather than being replaced
+by the error.
+
 ## v1.6.8
 
 **Space below the filename box in confirm dialogs.** Confirm dialogs that show
@@ -31,7 +63,8 @@ transport let that out as a raw `OSError: Socket is closed` rather than its
 usual transport error. So the job skipped the check of the post-install log
 and failed, even though the detached steps went on to finish the update. The
 interactive shell now reports a torn-down socket as a transport error, and the
-agent update's retry and warning paths also catch `OSError`.
+agent update's retry and warning paths also catch `OSError`. Confirmed on a live
+clish-login host: the job now ends as succeeded.
 
 **No Upload to Mgmt for CPUSE agent packages.** The management server's
 Package Repository doesn't accept Deployment Agent packages, so the Packages

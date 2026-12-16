@@ -9,9 +9,11 @@ and open a transport via a swappable factory (tests inject fakes).
 from __future__ import annotations
 
 import shlex
+import time
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Protocol
 
+from .. import netcheck
 from ..concurrency import HostFacts, plan_locks
 from ..credentials import (
     Credential,
@@ -412,12 +414,23 @@ class ProgressReporter:
     firmware-image transfer — both upload a large file over the same
     ``Transport.put()`` mechanism."""
 
-    def __init__(self, ctx: JobContext, total: int) -> None:
+    # How often a cancellable upload asks the store whether it's been
+    # cancelled: the callback fires every 32 KiB, far too often for a query.
+    CANCEL_CHECK_INTERVAL = 1.0
+
+    def __init__(self, ctx: JobContext, total: int, *, cancellable: bool = False) -> None:
         self._ctx = ctx
         self._total = max(total, 1)
         self._last_decile = 0
+        # With ``cancellable``, a cancel request raises JobCancelled out of the
+        # transfer itself; the caller must catch it and remove the partial file.
+        self._cancellable = cancellable
+        self._next_cancel_check = 0.0
 
     def __call__(self, transferred: int, _total: int) -> None:
+        if self._cancellable and (now := time.monotonic()) >= self._next_cancel_check:
+            self._next_cancel_check = now + self.CANCEL_CHECK_INTERVAL
+            self._ctx.raise_if_cancelled()
         decile = (transferred * 10) // self._total
         if decile > self._last_decile:
             self._last_decile = decile
@@ -427,6 +440,17 @@ class ProgressReporter:
             # see JobContext.set_status()) without opening the row's log, same
             # mechanism Spark install's "waiting for reboot"/"pinging" already uses.
             self._ctx.set_status(f"uploading: {pct}%")
+
+
+def ping_host(address: str) -> bool | None:
+    """Ping a host from Convoy as part of a state refresh (netcheck.py) —
+    every refresh path calls this, so its result is always as fresh as the
+    rest of the row. Never raises: a refresh must not fail over its ping."""
+    try:
+        return netcheck.icmp_ping(address)
+    except Exception as exc:
+        logger.warning("ping check failed", address=address, error=str(exc))
+        return None
 
 
 def format_bytes(n: int) -> str:

@@ -895,6 +895,22 @@ def test_detect_caches_state_with_no_jhf_or_agent_build(
     assert cached.installed == []
 
 
+def test_detect_pings_and_staging_keeps_the_result(
+    service: SparkPatchingService,
+    store: Store,
+    transport: FakeTransport,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("convoy.netcheck.icmp_ping", lambda address, **_kw: False)
+    transport.responses["fw ver"] = "This is Check Point's 1550 Appliance R81.10.17 - Build 892"
+    service.detect("default", "spark-01")
+    cached = store.get_server_state("default", "spark-01")
+    assert cached is not None and cached.ping_ok is False
+    service._mark_staged("default", "spark-01", "fw1_image.img")
+    cached = store.get_server_state("default", "spark-01")
+    assert cached is not None and cached.ping_ok is False
+
+
 def test_detect_rejects_non_spark_host(service: SparkPatchingService) -> None:
     with pytest.raises(InventoryError, match="not a Spark firewall"):
         service.detect("default", "fw-gaia")

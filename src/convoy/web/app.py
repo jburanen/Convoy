@@ -674,7 +674,7 @@ def create_app(
             runner=runner,
             vault=vault,
             store=store,
-            refresh=lambda env, host, creds: service.detect(env, host, credentials=creds),
+            refresh=service.refresh_in_job,
         )
         # No runner: package CRUD runs synchronously (services/pkgs_ops.py).
         pkgs_jobs = PackageJobService(packages=packages, store=store)
@@ -1714,6 +1714,7 @@ def _register_routes(app: FastAPI) -> None:
                         "installable": cached.installable if cached else [],
                         "installed": cached.installed if cached else [],
                         "cluster_role": cached.cluster_role if cached else None,
+                        "ping_ok": cached.ping_ok if cached else None,
                     }
                 )
             return result
@@ -1761,6 +1762,7 @@ def _register_routes(app: FastAPI) -> None:
             "installable": cached.installable,
             "installed": cached.installed,
             "cluster_role": cached.cluster_role,
+            "ping_ok": cached.ping_ok,
             "packages": [
                 {
                     "identifier": p.identifier,
@@ -1900,6 +1902,7 @@ def _register_routes(app: FastAPI) -> None:
                         "installable": cached.installable if cached else [],
                         "installed": cached.installed if cached else [],
                         "cluster_role": cached.cluster_role if cached else None,
+                        "ping_ok": cached.ping_ok if cached else None,
                         "cluster_name": fw_row.cluster_name if fw_row else None,
                         "mds_domain": fw_row.mds_domain if fw_row else None,
                         "tags": fw_row.tags if fw_row else [],
@@ -1956,6 +1959,7 @@ def _register_routes(app: FastAPI) -> None:
             "installable": cached.installable,
             "installed": cached.installed,
             "cluster_role": cached.cluster_role,
+            "ping_ok": cached.ping_ok,
             "cluster_name": fw_row.cluster_name if fw_row else None,
             "mds_domain": fw_row.mds_domain if fw_row else None,
             "tags": fw_row.tags if fw_row else [],

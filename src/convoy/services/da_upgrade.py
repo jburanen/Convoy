@@ -94,7 +94,9 @@ JOB_AGENT_CLOUD = "cpuse.dacloud"
 # handlers only ever retry, warn or defer the verdict to a later check.
 _SESSION_ERRORS = (OrchestratorError, OSError)
 
-StateRefresher = Callable[[str, str, CredentialBundle | None], object]
+# Runs the target's full state refresh and logs it to the job — in production
+# PatchingService.refresh_in_job, the one every job uses. Must not raise.
+StateRefresher = Callable[[JobContext, str, CredentialBundle | None], None]
 
 _DISK_MULTIPLIER = 3
 _RPM_TIMEOUT = 900.0  # seconds
@@ -299,13 +301,7 @@ class DeploymentAgentService:
         what the job is judged on."""
         if self._refresh is None:
             return
-        ctx.log("refreshing detected state (version/JHF/agent build)")
-        try:
-            self._refresh(ctx.job.environment, host.name, creds)
-        except _SESSION_ERRORS as exc:
-            ctx.log(f"could not refresh detected state: {exc}", level="warning")
-        else:
-            ctx.log("detected state refreshed")
+        self._refresh(ctx, host.name, creds)
 
     def _upgrade(
         self,

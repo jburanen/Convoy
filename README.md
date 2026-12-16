@@ -46,8 +46,9 @@ Supporting features, all in the UI:
 - **Authentication and TLS.** On by default: a local admin/admin login (change the password from the Web UI), or LDAP/Active Directory when configured (LDAP always takes priority). See `.env.example` to configure LDAP or disable auth altogether or to configure optional TLS encryption.
 - **Encrypted credential store.** Optional credential store, encrypted at rest with argon2id; the master key is supplied at startup and never persisted. Storing credentials for *any* environment additionally requires authentication to be configured (basic auth or LDAP).
 - **Package store.** Upload CPUSE and Spark packages to a staging repo; upload once, distribute to many.
-- **Deployment Agent upgrade.** Upgrade the CPUSE Deployment Agent on selected Gaia hosts from a stored `DeploymentAgent_*.tgz`. Downgrades are refused and the new build is confirmed; Spark is not applicable.
-- **Background jobs.** Every import/install/CDT action runs as a persisted job with a live progress log, cancellation, and restart recovery.
+- **Deployment Agent upgrade.** Update the CPUSE Deployment Agent on a Gaia host from a stored `DeploymentAgent_*.tgz` (sk92449's offline procedure), or have it update itself from Check Point's cloud. Downgrades are refused and the new build is confirmed; Spark is not applicable.
+- **Host state and reachability.** Each host's version, JHF, agent build, packages and cluster role are cached and refreshed on demand and after every job that touches the host. Every refresh also pings the host from Convoy and flags a host that answers SSH but not ping.
+- **Background jobs.** Every import/install/CDT action runs as a persisted job with a live progress log, cancellation (an import can be cancelled mid-copy, and the partial file is removed), and restart recovery. Job logs can be copied or downloaded.
 
 ## 🚀 Run it (Docker Compose)
 
@@ -152,8 +153,6 @@ These gates define the major version releases - the milestones may change in the
 🤞 Some kind of sledgehammer to swing to release config/job lock from management server and firewalls if a job gets stranded/stuck  
 ✨ Separate firewalls into two panels? Spark and non-Spark  
 🤞 Leverage the firewall family identifier built into Spark filenames to limit choices  
-🤞 Change "test creds" to "test connectivity" and also test ping, suggest to allow ping if it fails for job status monitoring  
-✨ Make test connectivity/creds hidden after successful test  
 🤞 During or after the major version upgrade process (Spark and Force), update firewall object version using Mgmt API - this must be handled on the cluster object where applicable  
 
 #### CDT Patching
@@ -161,8 +160,6 @@ These gates define the major version releases - the milestones may change in the
 
 #### Jobs
 🤞 Add syslog output  
-🤞 Add a download or a copy button for the install log  
-🤞 Allow import jobs to be cancelled during file copy stage - clean up partial file on target  
 ✨ Prune/mask Spark job output to only relevant lines  
 ✨ Collapse rpm's hash-mark progress bars in the CPUSE agent update job log  
 ✨ Rename the remaining job types to short names without underscores (cpuse.import_cloud, pkgs.push_to_repo, prov.bootstrap_mgmt, prov.connect_primary, prov.repair_api_access), with a migration for existing jobs  

@@ -21,6 +21,14 @@ def _no_basic_auth_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(ALLOW_NO_AUTH_ENV, "1")
 
 
+@pytest.fixture(autouse=True)
+def _no_real_ping(monkeypatch: pytest.MonkeyPatch) -> None:
+    """State refreshes ping their target (netcheck.icmp_ping). Inventory
+    addresses in tests are documentation ranges, so a real ping would only add
+    seconds of timeouts: report "not tested" unless a test patches it itself."""
+    monkeypatch.setattr("convoy.netcheck.icmp_ping", lambda address, **_kw: None)
+
+
 @pytest.fixture
 def inventory() -> Inventory:
     """A small estate: one mgmt server, one standalone firewall, one 2-member cluster."""

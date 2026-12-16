@@ -252,6 +252,11 @@ class ServerStateRow(BaseModel):
     # here: it doesn't change refresh-to-refresh, so it lives on FirewallRow
     # instead (set at discovery time or via "re-check cluster membership").
     cluster_role: str | None = None
+    # Whether the host answered ICMP echo from Convoy at that refresh (see
+    # netcheck.py): False = no reply, None = not tested (or this system can't
+    # send ICMP). Refreshed with everything else; carried over by writers
+    # that only touch the package lists.
+    ping_ok: bool | None = None
 
 
 class CredentialSetRow(BaseModel):
@@ -654,6 +659,11 @@ _MIGRATIONS: tuple[str, ...] = (
     # already recorded under the old name over, so filters and history agree.
     """
     UPDATE jobs SET kind = 'cpuse.daupgrade' WHERE kind = 'cpuse.agent_upgrade';
+    """,
+    # v34: whether each host answered ping from Convoy at its last refresh
+    # (1/0); NULL until the next refresh, or when it couldn't be tested.
+    """
+    ALTER TABLE server_state ADD COLUMN ping_ok INTEGER;
     """,
 )
 
@@ -1148,13 +1158,13 @@ class Store:
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO server_state (environment, host, version, jhf, agent_build,"
-                " checked_at, installable, cluster_role, installed)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                " checked_at, installable, cluster_role, installed, ping_ok)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (environment, host) DO UPDATE SET"
                 " version = excluded.version, jhf = excluded.jhf,"
                 " agent_build = excluded.agent_build, checked_at = excluded.checked_at,"
                 " installable = excluded.installable, cluster_role = excluded.cluster_role,"
-                " installed = excluded.installed",
+                " installed = excluded.installed, ping_ok = excluded.ping_ok",
                 (
                     rec.environment,
                     rec.host,
@@ -1165,6 +1175,7 @@ class Store:
                     json.dumps(rec.installable),
                     rec.cluster_role,
                     json.dumps(rec.installed),
+                    None if rec.ping_ok is None else int(rec.ping_ok),
                 ),
             )
 
@@ -1728,6 +1739,7 @@ def _server_state_from_row(row: sqlite3.Row) -> ServerStateRow:
         installable=json.loads(row["installable"]),
         cluster_role=row["cluster_role"],
         installed=json.loads(row["installed"]),
+        ping_ok=None if row["ping_ok"] is None else bool(row["ping_ok"]),
     )
 
 

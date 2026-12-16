@@ -831,6 +831,32 @@
   </div>
 </div>
 
+<!-- A host's red "Ping blocked" link (openPingBlockedModal in app.js):
+     refresh reached it, ping from Convoy didn't. Information only. -->
+<div id="ping-blocked-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="ping-blocked-title">
+  <div class="modal-card narrow">
+    <div class="modal-head">
+      <h2 id="ping-blocked-title">Ping blocked</h2>
+      <button type="button" id="ping-blocked-close" class="small" title="Close">✕</button>
+    </div>
+    <div id="ping-blocked-subject" class="confirm-subject"></div>
+    <p class="hint">
+      The last refresh reached this host, but it didn't answer ping (ICMP echo)
+      from Convoy. Since the refresh works and ping does not, a firewall rule
+      most likely blocks ping between Convoy and the host, or the host's own
+      policy drops it.
+    </p>
+    <p class="hint">
+      Consider permitting ping from Convoy to this host, to improve how
+      closely Convoy can follow it during jobs. The link clears at the next
+      refresh that gets a reply.
+    </p>
+    <div class="cred-modal-actions">
+      <button type="button" id="ping-blocked-ok">OK</button>
+    </div>
+  </div>
+</div>
+
 <!-- Toast stack (non-blocking messages, see toast() in app.js). Sits above
      every modal so an error raised while a dialog is open is still seen. -->
 <div id="toast-stack" aria-live="polite"></div>
@@ -1426,6 +1452,9 @@
       <span class="srv-summary"></span>
       <span class="srv-checked"></span>
       <button type="button" class="link-btn srv-refresh-link">Refresh</button>
+      <!-- Shown only when the last refresh reached the host but it didn't
+           answer ping from Convoy (app.js renderStateRow, netcheck.py). -->
+      <button type="button" class="link-btn danger-link srv-ping-blocked-link hidden">Ping blocked</button>
       <!-- Shown only when the package store holds a Deployment Agent build
            newer than this host's (app.js renderAgentLink). -->
       <button type="button" class="link-btn srv-agent-upgrade-link hidden">Update CPUSE Agent</button>
@@ -1468,6 +1497,9 @@
     <td colspan="5" class="srv-agent muted"><span class="srv-summary"></span>
       <span class="srv-checked"></span>
       <button type="button" class="link-btn srv-refresh-link">Refresh</button>
+      <!-- Shown only when the last refresh reached the host but it didn't
+           answer ping from Convoy (app.js renderStateRow, netcheck.py). -->
+      <button type="button" class="link-btn danger-link srv-ping-blocked-link hidden">Ping blocked</button>
       <!-- Shown only when the package store holds a Deployment Agent build
            newer than this host's (app.js renderAgentLink). -->
       <button type="button" class="link-btn srv-agent-upgrade-link hidden">Update CPUSE Agent</button>
@@ -1619,6 +1651,7 @@
     <td colspan="8">
       <details class="job-install-log-details">
         <summary class="job-install-log-summary muted"></summary>
+        <div class="job-log-actions"><button type="button" class="link-btn job-log-copy" title="Copy this log to the clipboard">Copy</button><button type="button" class="link-btn job-log-download" title="Download this log as a text file">Download</button></div>
         <pre class="job-install-log mono"></pre>
       </details>
     </td>
@@ -1683,10 +1716,14 @@
   </li>
 </template>
 
-<!-- expandable per-job progress log; inserted after the clicked job row -->
+<!-- expandable per-job progress log; inserted after the clicked job row.
+     Copy/Download act on the log as shown (wireJobLogActions in app.js). -->
 <template id="tpl-job-events">
   <tr class="job-events-row">
-    <td colspan="8"><pre class="job-events mono"></pre></td>
+    <td colspan="8">
+      <div class="job-log-actions"><button type="button" class="link-btn job-log-copy" title="Copy this log to the clipboard">Copy</button><button type="button" class="link-btn job-log-download" title="Download this log as a text file">Download</button></div>
+      <pre class="job-events mono"></pre>
+    </td>
   </tr>
 </template>
 

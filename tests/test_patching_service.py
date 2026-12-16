@@ -167,6 +167,47 @@ def test_detect_caches_live_cluster_role(
     assert cached.cluster_role == "ACTIVE(!)"
 
 
+@pytest.mark.parametrize("result", [True, False, None])
+def test_detect_pings_the_host_and_caches_the_result(
+    service: PatchingService, store: Store, monkeypatch: pytest.MonkeyPatch, result: bool | None
+) -> None:
+    pinged: list[str] = []
+
+    def fake_ping(address: str, **_kw: object) -> bool | None:
+        pinged.append(address)
+        return result
+
+    monkeypatch.setattr("convoy.netcheck.icmp_ping", fake_ping)
+    assert service.detect("default", "mgmt-01").ping_ok is result
+    cached = store.get_server_state("default", "mgmt-01")
+    assert cached is not None and cached.ping_ok is result
+    assert pinged == [service.registry.get("default").inventory.host("mgmt-01").address]
+
+
+def test_a_crashing_ping_never_fails_the_refresh(
+    service: PatchingService, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(address: str, **_kw: object) -> bool | None:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr("convoy.netcheck.icmp_ping", boom)
+    assert service.detect("default", "mgmt-01").ping_ok is None
+
+
+def test_job_refresh_logs_a_blocked_ping_as_a_warning(
+    service: PatchingService, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("convoy.netcheck.icmp_ping", lambda address, **_kw: False)
+    job = service.submit_import("default", "mgmt-01", PKG)
+    _run(service)
+    assert store.get_job(job.id).status is JobStatus.SUCCEEDED
+    events = [(e.level, e.message) for e in store.events(job.id)]
+    assert any(level == "warning" and "probably blocked" in msg for level, msg in events)
+    assert any("cluster role, ping" in msg for _, msg in events)  # the one shared refresh
+    cached = store.get_server_state("default", "mgmt-01")
+    assert cached is not None and cached.ping_ok is False
+
+
 def test_detect_requires_credentials(service: PatchingService) -> None:
     with pytest.raises(CredentialError, match="no credential assigned"):
         service.detect("default", "mgmt-02")  # in inventory, but no set assigned
@@ -653,6 +694,46 @@ def test_import_job_removes_temp_copy_after_import(
     assert cleanup_idx > import_idx  # cleanup happens after, not before, the import
     messages = " | ".join(e.message for e in store.events(job.id))
     assert "removed temp copy" in messages
+
+
+def test_import_cancelled_during_the_copy_removes_the_partial_file(
+    service: PatchingService, store: Store, transport: FakeTransport
+) -> None:
+    """Cancel is honoured mid-transfer (from the progress callback), and the
+    half-written package is deleted rather than left on the host."""
+    job = service.submit_import("default", "mgmt-01", PKG)
+    real_put = transport.put
+
+    def put(local_path: str, remote_path: str, *, progress=None) -> int:  # type: ignore[no-untyped-def]
+        store.request_cancel(job.id)  # the operator clicks Cancel mid-copy
+        return real_put(local_path, remote_path, progress=progress)
+
+    transport.put = put  # type: ignore[method-assign]
+    _run(service)
+
+    finished = store.get_job(job.id)
+    assert finished.status is JobStatus.CANCELLED, finished.error
+    assert any(c.startswith("rm -f") and PKG in c for c in transport.commands)
+    assert not any("installer import" in c for c in transport.commands)
+    messages = " | ".join(e.message for e in store.events(job.id))
+    assert "cancelled during the file copy" in messages
+    assert "removed the partial copy" in messages
+
+
+def test_failed_copy_removes_the_partial_file(
+    service: PatchingService, store: Store, transport: FakeTransport
+) -> None:
+    def put(local_path: str, remote_path: str, *, progress=None) -> int:  # type: ignore[no-untyped-def]
+        raise TransportError("SFTP upload failed: connection reset")
+
+    transport.put = put  # type: ignore[method-assign]
+    job = service.submit_import("default", "mgmt-01", PKG)
+    _run(service)
+
+    finished = store.get_job(job.id)
+    assert finished.status is JobStatus.FAILED
+    assert "connection reset" in (finished.error or "")
+    assert any(c.startswith("rm -f") and PKG in c for c in transport.commands)
 
 
 def test_import_job_refreshes_and_caches_state_after_success(

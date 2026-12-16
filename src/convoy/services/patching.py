@@ -78,6 +78,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from .. import netcheck
 from ..clusterxl import ClusterMemberState
 from ..cpuse import (
     CPUSE,
@@ -100,7 +101,7 @@ from ..errors import (
 )
 from ..hfconfig import HfConfig, extract_hf_config
 from ..inventory import Host
-from ..jobs import JobContext, JobRunner, JobTimedOut
+from ..jobs import JobCancelled, JobContext, JobRunner, JobTimedOut
 from ..packages import PackageStore
 from ..store import JobRecord, JobStatus, ServerStateRow, Store, utcnow
 from .common import (
@@ -111,6 +112,7 @@ from .common import (
     Transport,
     format_bytes,
     job_run_credentials,
+    ping_host,
     remote_free_bytes,
     submit_host_job,
     verify_uploaded_file,
@@ -344,6 +346,15 @@ class DetectedState:
     agent_build: str = ""
     packages: list[PackageState] = field(default_factory=list)
     cluster: ClusterMemberState | None = None
+    # Whether the host answered ping from Convoy (netcheck.py); None = not tested.
+    ping_ok: bool | None = None
+
+
+# What every in-job refresh logs before it runs (refresh_in_job): the same
+# full detect() the Refresh link runs, whichever job asks for it.
+REFRESH_LOG_LINE = (
+    "refreshing detected state (version, JHF, agent build, packages, cluster role, ping)"
+)
 
 
 @dataclass
@@ -444,7 +455,7 @@ class PatchingService:
             packages = cpuse.list_packages(PackageScope.ALL)
             imported_packages = cpuse.list_packages(PackageScope.IMPORTED)
             cluster = cpuse.cluster_state()
-            self._cache_state(
+            ping_ok = self._cache_state(
                 environment,
                 host.name,
                 agent_build,
@@ -453,7 +464,11 @@ class PatchingService:
                 imported_packages=imported_packages,
             )
             return DetectedState(
-                host=host.name, agent_build=agent_build, packages=packages, cluster=cluster
+                host=host.name,
+                agent_build=agent_build,
+                packages=packages,
+                cluster=cluster,
+                ping_ok=ping_ok,
             )
         finally:
             client.close()
@@ -467,7 +482,7 @@ class PatchingService:
         cluster: ClusterMemberState | None = None,
         *,
         imported_packages: list[PackageState] | None = None,
-    ) -> None:
+    ) -> bool | None:
         """Derive the UI's summary (version/JHF, packages ready to install)
         from detected packages and persist it — shared by ``detect()`` (an
         explicit Refresh) and both import job handlers (an automatic refresh
@@ -488,6 +503,9 @@ class PatchingService:
         `installer verify` against the `all`-scoped identifier and failing).
         Falls back to filtering ``packages`` itself when no separate
         imported-scope list is supplied.
+
+        Every refresh also pings the host from Convoy (``ping_host``) and
+        stores the result with the rest; returned so callers can report it.
         """
         summary = summarize_jumbo(packages)
         installed = [p.identifier for p in packages if p.is_installed]
@@ -498,6 +516,7 @@ class PatchingService:
             ]
         else:
             installable = [p.identifier for p in packages if p.is_imported and not p.is_installed]
+        ping_ok = self._ping(environment, host_name)
         self._store.upsert_server_state(
             ServerStateRow(
                 environment=environment,
@@ -509,7 +528,34 @@ class PatchingService:
                 installable=installable,
                 cluster_role=cluster.role if cluster else None,
                 installed=installed,
+                ping_ok=ping_ok,
             )
+        )
+        return ping_ok
+
+    def _ping(self, environment: str, host_name: str) -> bool | None:
+        try:
+            address = self.registry.get(environment).inventory.host(host_name).address
+        except OrchestratorError:
+            return None
+        return ping_host(address)
+
+    def refresh_in_job(
+        self, ctx: JobContext, host_name: str, creds: CredentialBundle | None
+    ) -> None:
+        """The refresh every job runs on its target once it's done with it:
+        the same full detect() as the Refresh link, on its own connection.
+        Best-effort — a failure here is a warning, never the job's verdict."""
+        ctx.log(REFRESH_LOG_LINE)
+        try:
+            detected = self.detect(ctx.job.environment, host_name, credentials=creds)
+        except (OrchestratorError, OSError) as exc:
+            ctx.log(f"could not refresh detected state: {exc}", level="warning")
+            return
+        ctx.log("detected state refreshed")
+        ctx.log(
+            netcheck.describe(detected.ping_ok),
+            level="warning" if detected.ping_ok is False else "info",
         )
 
     # -- job submission ------------------------------------------------------------
@@ -676,8 +722,16 @@ class PatchingService:
             self._check_disk_space(client, local_size, ctx, override=force_low_space)
 
             ctx.log(f"uploading {package} ({local_size} bytes) to {host.name}:{remote_path}")
-            reporter = ProgressReporter(ctx, local_size)
-            remote_size = client.put(str(local_path), remote_path, progress=reporter)
+            reporter = ProgressReporter(ctx, local_size, cancellable=True)
+            try:
+                remote_size = client.put(str(local_path), remote_path, progress=reporter)
+            except JobCancelled:
+                ctx.log("cancelled during the file copy", level="warning")
+                self._remove_partial_copy(client, remote_path, ctx)
+                raise
+            except (OrchestratorError, OSError):
+                self._remove_partial_copy(client, remote_path, ctx)
+                raise
             verify_uploaded_file(
                 client,
                 remote_path,
@@ -717,33 +771,27 @@ class PatchingService:
                 detail = cleanup.stderr.strip() or cleanup.stdout.strip()
                 ctx.log(f"could not remove temp copy {remote_path}: {detail}", level="warning")
 
-            self._refresh_state(cpuse, ctx, host.name)
         finally:
             client.close()
+        self.refresh_in_job(ctx, host.name, creds)
 
-    def _refresh_state(self, cpuse: CPUSE, ctx: JobContext, host_name: str) -> None:
-        """Re-query and cache detected state right after a successful import,
-        reusing the still-open connection, so the servers list shows the
-        newly-imported package as ready to install without a separate manual
-        Refresh. Best-effort — the import already succeeded, so a hiccup here
-        is a warning, not a job failure."""
-        ctx.log("refreshing detected state (version/JHF/packages ready to install)")
+    @staticmethod
+    def _remove_partial_copy(client: Transport, remote_path: str, ctx: JobContext) -> None:
+        """Best-effort ``rm -f`` of an upload that didn't finish, so a cancelled
+        or broken copy doesn't leave a partial package taking up space on the
+        host. Never raises: the job's outcome is already decided."""
         try:
-            agent_build = cpuse.agent_build()
-            packages = cpuse.list_packages(PackageScope.ALL)
-            imported_packages = cpuse.list_packages(PackageScope.IMPORTED)
-            cluster = cpuse.cluster_state()
-            self._cache_state(
-                ctx.job.environment,
-                host_name,
-                agent_build,
-                packages,
-                cluster,
-                imported_packages=imported_packages,
+            result = client.run_bash(f"rm -f {shlex.quote(remote_path)}")
+        except (OrchestratorError, OSError) as exc:
+            ctx.log(f"could not remove the partial copy at {remote_path}: {exc}", level="warning")
+            return
+        if result.ok:
+            ctx.log(f"removed the partial copy at {remote_path}")
+        else:
+            detail = result.stderr.strip() or result.stdout.strip()
+            ctx.log(
+                f"could not remove the partial copy at {remote_path}: {detail}", level="warning"
             )
-            ctx.log("detected state refreshed")
-        except CPUSEError as exc:
-            ctx.log(f"could not refresh detected state: {exc}", level="warning")
 
     def _disk_space_report(self, client: Transport, local_size: int) -> list[DiskSpaceCheck]:
         """Measures free space on every required path against ``local_size``
@@ -930,15 +978,19 @@ class PatchingService:
                 self._store.append_event(
                     job_id, f"could not remove temp copy {remote_path}: {detail}", level="warning"
                 )
+            self._store.append_event(job_id, REFRESH_LOG_LINE)
             try:
-                agent_build = cpuse.agent_build()
-                packages = cpuse.list_packages(PackageScope.ALL)
-                cluster = cpuse.cluster_state()
-                self._cache_state(job.environment, host.name, agent_build, packages, cluster)
-                self._store.append_event(job_id, "detected state refreshed")
-            except CPUSEError as exc:
+                detected = self.detect(job.environment, host.name, credentials=creds)
+            except (OrchestratorError, OSError) as exc:
                 self._store.append_event(
                     job_id, f"could not refresh detected state: {exc}", level="warning"
+                )
+            else:
+                self._store.append_event(job_id, "detected state refreshed")
+                self._store.append_event(
+                    job_id,
+                    netcheck.describe(detected.ping_ok),
+                    level="warning" if detected.ping_ok is False else "info",
                 )
             self._store.finish_job(job_id, JobStatus.SUCCEEDED)
             return self._store.get_job(job_id)
@@ -957,9 +1009,9 @@ class PatchingService:
             cpuse = CPUSE(client, shell=client.shell)
             cpuse.import_cloud(package_id)
             ctx.log("import finished")
-            self._refresh_state(cpuse, ctx, host.name)
         finally:
             client.close()
+        self.refresh_in_job(ctx, host.name, creds)
 
     def _do_install(self, ctx: JobContext) -> None:
         connector = self.registry.get(ctx.job.environment)
@@ -1019,12 +1071,7 @@ class PatchingService:
             )
         ctx.log(f"confirmed: package is installed (status: {last_detail.status!r})")
 
-        ctx.log("refreshing detected state (version/JHF/packages ready to install)")
-        try:
-            self.detect(ctx.job.environment, host.name, credentials=creds)
-            ctx.log("detected state refreshed")
-        except OrchestratorError as exc:
-            ctx.log(f"could not refresh detected state: {exc}", level="warning")
+        self.refresh_in_job(ctx, host.name, creds)
 
     def _cpuse_handle(self, ctx: JobContext, package_id: str, client: object) -> str:
         """resolve_cpuse_handle for a running job, saying so in the job log when
@@ -1083,12 +1130,7 @@ class PatchingService:
             )
         ctx.log(f"confirmed: {package_id} is no longer installed")
 
-        ctx.log("refreshing detected state (version/JHF/packages ready to install)")
-        try:
-            self.detect(ctx.job.environment, host.name, credentials=creds)
-            ctx.log("detected state refreshed")
-        except OrchestratorError as exc:
-            ctx.log(f"could not refresh detected state: {exc}", level="warning")
+        self.refresh_in_job(ctx, host.name, creds)
 
     def _wait_until_uninstalled(
         self,
