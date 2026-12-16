@@ -56,6 +56,10 @@ class PackageState:
     # from `show installer package <id>` only — surfaced on the job record so
     # the Jobs tab can show it without an operator re-running the command.
     installation_log: str = ""
+    # CPUSE's own "Requires reboot:" field (true/false), again from
+    # `show installer package <id>` only. None when the field is absent or
+    # unreadable — not knowing is not the same as "no reboot needed".
+    requires_reboot: bool | None = None
 
     @property
     def is_installed(self) -> bool:
@@ -404,7 +408,17 @@ def parse_package_detail(stdout: str, identifier: str) -> PackageState:
         description=fields.get("Description", ""),
         raw=stdout.strip(),
         installation_log=fields.get("Installation log", ""),
+        requires_reboot=_parse_bool(fields.get("Requires reboot", "")),
     )
+
+
+def _parse_bool(value: str) -> bool | None:
+    v = value.strip().lower()
+    if v in ("true", "yes"):
+        return True
+    if v in ("false", "no"):
+        return False
+    return None
 
 
 def _looks_like_package_name(line: str) -> bool:

@@ -75,7 +75,7 @@ import posixpath
 import re
 import shlex
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from .. import netcheck
@@ -113,6 +113,7 @@ from .common import (
     format_bytes,
     job_run_credentials,
     ping_host,
+    probe_ssh_port,
     remote_free_bytes,
     submit_host_job,
     verify_uploaded_file,
@@ -142,6 +143,24 @@ JOB_UNINSTALL = "cpuse.uninstall"
 _INSTALL_LOG_MAX_BYTES = 2 * 1024 * 1024
 # Where CPUSE writes its per-install logs (install_<product>_<name>_<n>.log).
 _CPUSE_INSTALL_LOG_DIR = "/opt/CPInstLog"
+
+
+_BOOT_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _read_boot_id(client: Transport) -> str | None:
+    """The kernel's per-boot id, which changes on every reboot — proof that a
+    host rebooted, where "it stopped answering for a while" is only a hint.
+    Best-effort: None when it can't be read (no expert password, odd shell
+    output), and the caller falls back to having seen the host go down."""
+    try:
+        result = client.run_bash("cat /proc/sys/kernel/random/boot_id")
+    except OrchestratorError:
+        return None
+    if not result.ok:
+        return None
+    m = _BOOT_ID_RE.search(result.stdout.lower())
+    return m.group(0) if m else None
 
 
 def _usable_log_path(path: str | None) -> bool:
@@ -389,6 +408,12 @@ class PatchingService:
         install_verify_delay: float = 30.0,
         install_stall_seconds: float = 90.0,
         install_max_seconds: float = 14400.0,
+        probe_reachable: Callable[[str, int], bool] | None = None,
+        reboot_start_timeout: float = 600.0,
+        reboot_poll_interval: float = 5.0,
+        reboot_up_timeout: float = 1800.0,
+        post_reboot_verify_timeout: float = 900.0,
+        post_reboot_poll_interval: float = 15.0,
     ) -> None:
         self.runner = runner
         self.registry = registry
@@ -410,6 +435,20 @@ class PatchingService:
         self._install_verify_delay = install_verify_delay
         self._install_stall_seconds = install_stall_seconds
         self._install_max_seconds = install_max_seconds
+        # A package whose detail says "Requires reboot: true" reads Installed
+        # BEFORE CPUSE reboots the host, so Installed alone is not success:
+        # _confirm_installed_after_reboot watches the host go down (within
+        # reboot_start_timeout), come back (within reboot_up_timeout), then
+        # logs in again and re-reads the package (within
+        # post_reboot_verify_timeout — the Deployment Agent starts some time
+        # after sshd does). The probe is TCP-connect to the SSH port, the
+        # same "ping" the Spark install uses; injectable for tests.
+        self._probe_reachable: Callable[[str, int], bool] = probe_reachable or probe_ssh_port
+        self._reboot_start_timeout = reboot_start_timeout
+        self._reboot_poll_interval = reboot_poll_interval
+        self._reboot_up_timeout = reboot_up_timeout
+        self._post_reboot_verify_timeout = post_reboot_verify_timeout
+        self._post_reboot_poll_interval = post_reboot_poll_interval
         runner.register(JOB_IMPORT, self._import_job)
         runner.register(JOB_IMPORT_CLOUD, self._import_cloud_job)
         runner.register(JOB_INSTALL, self._install_job)
@@ -1034,6 +1073,9 @@ class PatchingService:
                 if output:
                     ctx.log(f"installer verify output:\n{output}")
                 ctx.log("verify passed")
+            # Read before installing so a reboot afterwards can be proven, not
+            # inferred from the host dropping off the network for a moment.
+            boot_id_before = _read_boot_id(client)
             ctx.raise_if_cancelled()  # last safe stop; install may reboot the host
             ctx.log(f"installing {package_id} — host may reboot when this completes")
             # Covers the gap before CPUSE reports a percentage of its own: the
@@ -1060,18 +1102,235 @@ class PatchingService:
             log_path = self._find_recent_install_log(
                 connector, host, creds, time.monotonic() - install_started, ctx
             )
-        if log_path:
-            self._capture_install_log(connector, host, creds, log_path, ctx)
         if not installed:
+            if log_path:
+                self._capture_install_log(connector, host, creds, log_path, ctx)
             raise CPUSEError(
                 f"{package_id} does not show as Installed via `show installer package "
                 f"{package_id}` after waiting (last status: {last_detail.status!r}) — check "
                 "CPUSE state on the host; the install may have failed, still be in progress, "
                 f"or be waiting on a reboot. Last known detail:\n{last_detail.raw}"
             )
-        ctx.log(f"confirmed: package is installed (status: {last_detail.status!r})")
+        ctx.log(f"package reports installed (status: {last_detail.status!r})")
+
+        if last_detail.requires_reboot is not True:
+            if last_detail.requires_reboot is None:
+                ctx.log(
+                    "the package detail does not say whether it requires a reboot — "
+                    "not waiting for one",
+                    level="warning",
+                )
+            if log_path:
+                self._capture_install_log(connector, host, creds, log_path, ctx)
+            ctx.log("confirmed: package is installed")
+            self.refresh_in_job(ctx, host.name, creds)
+            return
+
+        # Installed is reported BEFORE CPUSE reboots the host, so it is not
+        # success yet: a host that pings back right then has simply not gone
+        # down. Watch the reboot happen, log in again and check once more.
+        ctx.log(
+            "the package requires a reboot — waiting for the host to reboot, then "
+            "logging in again to confirm it still shows as installed"
+        )
+        try:
+            self._confirm_installed_after_reboot(
+                connector, host, creds, package_id, boot_id_before, ctx
+            )
+        finally:
+            # After the wait, not before: the log is still on disk after the
+            # reboot, and reading it first raced the host going down.
+            if log_path:
+                self._capture_install_log(connector, host, creds, log_path, ctx)
 
         self.refresh_in_job(ctx, host.name, creds)
+
+    def _confirm_installed_after_reboot(
+        self,
+        connector: HostConnector,
+        host: Host,
+        creds: CredentialBundle | None,
+        package_id: str,
+        boot_id_before: str | None,
+        ctx: JobContext,
+    ) -> PackageState:
+        """Wait for the reboot a reboot-required package triggers, log in
+        again once the host is back, and re-read `show installer package`:
+        only Installed AFTER a reboot is success. A reboot counts when the
+        kernel boot id changed (read before install), or, when either boot id
+        could not be read, when the host was seen going down. Not seeing one
+        is JobTimedOut, not a failure verdict: CPUSE may reboot later, and the
+        package is not active until it does."""
+        try:
+            ctx.set_status("waiting for reboot")
+            if self._already_rebooted(connector, host, creds, boot_id_before):
+                # The install poll can lose contact mid-reboot and read
+                # Installed once the host is back; waiting for it to go down
+                # again would only run out the clock.
+                ctx.log(f"{host.name} has already rebooted since the install (boot id changed)")
+                went_down = True
+            else:
+                went_down = self._wait_until_down(host, ctx)
+            if went_down:
+                ctx.set_status("waiting for host to respond")
+                self._wait_until_up(host, ctx)
+            ctx.set_status("logging in again")
+            return self._verify_after_reboot(
+                connector, host, creds, package_id, boot_id_before, went_down, ctx
+            )
+        finally:
+            ctx.set_status(None)
+
+    def _already_rebooted(
+        self,
+        connector: HostConnector,
+        host: Host,
+        creds: CredentialBundle | None,
+        boot_id_before: str | None,
+    ) -> bool:
+        """True only when a fresh login reads a boot id different from the
+        pre-install one. Any failure (host going down right now, no boot id)
+        is False: _wait_until_down then sees it go down or times out."""
+        if boot_id_before is None:
+            return False
+        try:
+            client = connector.connect(host, creds)
+        except OrchestratorError:
+            return False
+        try:
+            boot_id = _read_boot_id(client)
+        finally:
+            client.close()
+        return boot_id is not None and boot_id != boot_id_before
+
+    def _wait_until_down(self, host: Host, ctx: JobContext) -> bool:
+        """True once the host stops answering on its SSH port, False if it is
+        still answering after reboot_start_timeout."""
+        deadline = time.monotonic() + self._reboot_start_timeout
+        progress_seq: int | None = None
+        while True:
+            if not self._probe_reachable(host.address, host.ssh_port):
+                ctx.log(f"{host.name} stopped responding — rebooting")
+                return True
+            if time.monotonic() >= deadline:
+                ctx.log(
+                    f"{host.name} was still responding {self._reboot_start_timeout:.0f}s "
+                    "after the package reported installed — checking whether it rebooted "
+                    "without being seen going down",
+                    level="warning",
+                )
+                return False
+            ctx.raise_if_cancelled()
+            event = ctx.log(f"waiting for {host.name} to reboot", replace=progress_seq)
+            progress_seq = event.seq
+            time.sleep(self._reboot_poll_interval)
+
+    def _wait_until_up(self, host: Host, ctx: JobContext) -> None:
+        deadline = time.monotonic() + self._reboot_up_timeout
+        attempt = 0
+        progress_seq: int | None = None
+        while True:
+            attempt += 1
+            if self._probe_reachable(host.address, host.ssh_port):
+                ctx.log(f"{host.name} is responding again (attempt {attempt})")
+                return
+            if time.monotonic() >= deadline:
+                raise JobTimedOut(
+                    f"{host.name} did not respond within {self._reboot_up_timeout:.0f}s of "
+                    "going down for the post-install reboot — it may still be booting, or "
+                    "may have failed to come back up; check it directly"
+                )
+            ctx.raise_if_cancelled()
+            event = ctx.log(
+                f"waiting for {host.name} to respond (attempt {attempt})", replace=progress_seq
+            )
+            progress_seq = event.seq
+            time.sleep(self._reboot_poll_interval)
+
+    def _verify_after_reboot(
+        self,
+        connector: HostConnector,
+        host: Host,
+        creds: CredentialBundle | None,
+        package_id: str,
+        boot_id_before: str | None,
+        went_down: bool,
+        ctx: JobContext,
+    ) -> PackageState:
+        """Log in again (sshd, then the Deployment Agent, come up some time
+        after the host answers on its port, so both are retried until
+        post_reboot_verify_timeout), prove the reboot happened, then require
+        Installed from `show installer package`."""
+        deadline = time.monotonic() + self._post_reboot_verify_timeout
+        progress_seq: int | None = None
+        reboot_confirmed = False
+        detail: PackageState | None = None
+        last_error: Exception | None = None
+        while True:
+            client: Transport | None = None
+            try:
+                client = connector.connect(host, creds)
+                if not reboot_confirmed:
+                    boot_id_after = _read_boot_id(client)
+                    if boot_id_before is not None and boot_id_after is not None:
+                        rebooted = boot_id_after != boot_id_before
+                        how = "its boot id changed"
+                    else:
+                        rebooted = went_down
+                        how = "it went down and came back (boot id unreadable)"
+                    if not rebooted:
+                        raise JobTimedOut(
+                            f"{package_id} requires a reboot, but {host.name} has not "
+                            "rebooted since the install — the package is not active until "
+                            "it does. Check the host: CPUSE may still reboot it, or it may "
+                            "need a manual reboot."
+                        )
+                    ctx.log(f"logged in to {host.name} again: it rebooted ({how})")
+                    reboot_confirmed = True
+                    ctx.set_status("verifying after reboot")
+                detail = CPUSE(client, shell=client.shell).package_detail(package_id)
+                if detail.is_installed:
+                    ctx.log(
+                        f"confirmed after reboot: {package_id} is installed "
+                        f"(status: {detail.status!r})"
+                    )
+                    return detail
+                last_error = None
+            except (TransportError, CPUSEError) as exc:
+                last_error = exc
+            finally:
+                if client is not None:
+                    client.close()
+            if time.monotonic() >= deadline:
+                if not reboot_confirmed:
+                    raise JobTimedOut(
+                        f"could not log in to {host.name} within "
+                        f"{self._post_reboot_verify_timeout:.0f}s of it responding after "
+                        f"the reboot — last error: {last_error}"
+                    )
+                status = detail.status if detail is not None else "unreadable"
+                raise CPUSEError(
+                    f"after the reboot, {package_id} does not show as Installed via `show "
+                    f"installer package {package_id}` (last status: {status!r}"
+                    + (f", last error: {last_error}" if last_error else "")
+                    + ") — the install may have been rolled back during boot; check "
+                    "CPUSE state and the installation log on the host"
+                    + (f". Last known detail:\n{detail.raw}" if detail is not None else "")
+                )
+            ctx.raise_if_cancelled()
+            waiting = (
+                f"not readable yet: {last_error}"
+                if last_error is not None
+                else f"status {detail.status!r}"
+                if detail is not None
+                else "waiting"
+            )
+            event = ctx.log(
+                f"after the reboot, {package_id} — {waiting}; retrying",
+                replace=progress_seq,
+            )
+            progress_seq = event.seq
+            time.sleep(self._post_reboot_poll_interval)
 
     def _cpuse_handle(self, ctx: JobContext, package_id: str, client: object) -> str:
         """resolve_cpuse_handle for a running job, saying so in the job log when

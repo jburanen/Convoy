@@ -9,6 +9,19 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.14
+
+**CPUSE installs that need a reboot are confirmed after it.** CPUSE reports a
+reboot-required package (its detail says `Requires reboot: true`, as for a
+Jumbo Hotfix) as Installed *before* it reboots the host, and the job used to
+succeed right then, because the host still answered. The job now waits for
+the host to go down and come back, logs in again, checks that the kernel boot
+id changed, and succeeds only if `show installer package` still shows the
+package as Installed. If no reboot happens, or the host doesn't come back, the
+job times out; if the package is no longer installed after the reboot, it
+fails. The installation log is captured after the reboot. The TCP "ping" the
+Spark install uses is now a shared helper.
+
 ## v1.6.13
 
 **Even spacing for the job log icons.** The copy and download icons now sit

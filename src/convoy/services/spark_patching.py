@@ -64,7 +64,6 @@ import contextlib
 import posixpath
 import re
 import shlex
-import socket
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -98,6 +97,7 @@ from .common import (
     format_bytes,
     job_run_credentials,
     ping_host,
+    probe_ssh_port,
     remote_free_bytes,
     require_expert_password,
     submit_host_job,
@@ -272,20 +272,6 @@ def builds_match(image_build: str, fw_ver_build: str) -> bool:
     return image_build[-overlap:] == fw_ver_build[-overlap:]
 
 
-def _default_probe_reachable(address: str, port: int, *, timeout: float) -> bool:
-    """Stands in for "ping" via a TCP connect, not ICMP — unprivileged ICMP
-    needs CAP_NET_RAW or a suid ping binary, neither of which this tool's
-    container image provides (nor does the slim base image even ship a ping
-    binary at all). Connecting to the SSH port this job is about to use next
-    anyway is also a more directly relevant signal than a bare ICMP echo
-    would be — SSH-adjacent reachability, not just kernel-is-up."""
-    try:
-        with socket.create_connection((address, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
 class ExpertCapableTransport(Transport, Protocol):
     """A Transport that can also open a pty-backed interactive shell — what
     the Spark expert-mode commands (bashUser on/off,
@@ -340,11 +326,9 @@ class SparkPatchingService:
         self._vault = vault
         self._store = store
         # Injectable so tests can skip real socket I/O and control timing —
-        # see _default_probe_reachable for why this is TCP-connect, not ICMP.
+        # see common.probe_ssh_port for why this is TCP-connect, not ICMP.
         self._probe_reachable: Callable[[str, int], bool] = probe_reachable or (
-            lambda address, port: _default_probe_reachable(
-                address, port, timeout=_PING_CONNECT_TIMEOUT
-            )
+            lambda address, port: probe_ssh_port(address, port, timeout=_PING_CONNECT_TIMEOUT)
         )
         # Constructor-configurable (not just module constants), same
         # convention as PatchingService's import/install verify knobs, so
@@ -999,7 +983,7 @@ class SparkPatchingService:
                 _safe_close(client)
 
     def _wait_until_reachable(self, host: Host, ctx: JobContext) -> None:
-        """Poll TCP-connect reachability (see _default_probe_reachable) on
+        """Poll TCP-connect reachability (see common.probe_ssh_port) on
         the SSH port until the host responds or ``self._ping_timeout``
         elapses. Raises JobTimedOut, not JobError — the device may simply
         still be rebooting/booting; this isn't evidence of failure by

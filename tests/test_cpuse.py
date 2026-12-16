@@ -289,6 +289,12 @@ def test_parse_package_detail_reads_status_ignoring_the_lock_banner() -> None:
     assert detail.status == "Imported"
     assert detail.description == "No Description"
     assert detail.is_imported and not detail.is_installed
+    assert detail.requires_reboot is True
+
+
+def test_parse_package_detail_requires_reboot_false_or_missing() -> None:
+    assert parse_package_detail("Requires reboot:  false\n", "x").requires_reboot is False
+    assert parse_package_detail("Status:  Installed\n", "x").requires_reboot is None
 
 
 def test_parse_package_detail_recognizes_installed() -> None:

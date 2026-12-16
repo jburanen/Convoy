@@ -9,6 +9,7 @@ and open a transport via a swappable factory (tests inject fakes).
 from __future__ import annotations
 
 import shlex
+import socket
 import time
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Protocol
@@ -451,6 +452,22 @@ def ping_host(address: str) -> bool | None:
     except Exception as exc:
         logger.warning("ping check failed", address=address, error=str(exc))
         return None
+
+
+def probe_ssh_port(address: str, port: int, *, timeout: float = 3.0) -> bool:
+    """Stands in for "ping" via a TCP connect, not ICMP — unprivileged ICMP
+    needs CAP_NET_RAW or a suid ping binary, neither of which this tool's
+    container image provides (nor does the slim base image even ship a ping
+    binary at all). Connecting to the SSH port a job is about to use next
+    anyway is also a more directly relevant signal than a bare ICMP echo
+    would be — SSH-adjacent reachability, not just kernel-is-up. Used to
+    watch a host go down and come back across a reboot (Spark firmware
+    install, reboot-required CPUSE installs)."""
+    try:
+        with socket.create_connection((address, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 def format_bytes(n: int) -> str:

@@ -1845,3 +1845,182 @@ def test_install_refused_on_two_management_servers_at_once(
     service.submit_install("default", "mgmt-01", "Pkg", confirmed=True)
     with pytest.raises(JobConflictError, match="management server"):
         service.submit_install("default", "mgmt-02", "Pkg", confirmed=True)
+
+
+# -- reboot-required installs --------------------------------------------------------
+# CPUSE reports Installed BEFORE it reboots the host for a package whose detail
+# says "Requires reboot: true". Installed alone is not success: the job must see
+# the reboot happen, log in again and find the package still installed.
+
+BOOT_A = "11111111-2222-3333-4444-555555555555"
+BOOT_B = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+REBOOT_DETAIL = "Status:           Installed\nRequires reboot:  true"
+
+
+def _reboot_service(
+    store: Store,
+    creds: CredentialStore,
+    packages: PackageStore,
+    inventory: Inventory,
+    transport: FakeTransport,
+    probes: list[bool],
+) -> tuple[PatchingService, list[bool]]:
+    """A PatchingService whose reachability probe replays ``probes`` (the last
+    value repeats), with every wait shrunk to nothing. Returns the probe
+    results actually consumed, for asserting on."""
+    seen: list[bool] = []
+
+    def probe(address: str, port: int) -> bool:
+        value = probes.pop(0) if len(probes) > 1 else probes[0]
+        seen.append(value)
+        return value
+
+    _assign(store, inventory, "mgmt-01")
+    registry = EnvironmentRegistry()
+    registry.add("default", HostConnector(inventory, creds, make_factory(transport)))
+    service = PatchingService(
+        registry=registry,
+        packages=packages,
+        runner=JobRunner(store),
+        vault=JobCredentialVault(),
+        store=store,
+        install_verify_attempts=2,
+        install_verify_delay=0,
+        probe_reachable=probe,
+        reboot_start_timeout=0.2,
+        reboot_poll_interval=0,
+        reboot_up_timeout=0.2,
+        post_reboot_verify_timeout=0.2,
+        post_reboot_poll_interval=0,
+    )
+    return service, seen
+
+
+def _install(service: PatchingService, store: Store):  # type: ignore[no-untyped-def]
+    job = service.submit_install(
+        "default", "mgmt-01", "Check_Point_R81_20_T89", confirmed=True, verify_first=False
+    )
+    _run(service)
+    return store.get_job(job.id), " | ".join(e.message for e in store.events(job.id))
+
+
+def test_reboot_required_install_waits_for_the_reboot_and_reverifies(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    transport = FakeTransport(
+        responses={
+            "show installer package ": REBOOT_DETAIL,
+            # pre-install, the already-rebooted check, then after the reboot
+            "boot_id": [BOOT_A, BOOT_A, BOOT_B],
+        }
+    )
+    service, seen = _reboot_service(
+        store, creds, packages, inventory, transport, probes=[True, False, False, True]
+    )
+
+    finished, messages = _install(service, store)
+
+    assert finished.status is JobStatus.SUCCEEDED, finished.error
+    assert seen[:4] == [True, False, False, True]  # saw it go down, then come back
+    assert "stopped responding — rebooting" in messages
+    assert "it rebooted (its boot id changed)" in messages
+    assert "confirmed after reboot: Check_Point_R81_20_T89 is installed" in messages
+    # The package is read again after the reboot, not just once before it.
+    assert sum("show installer package " in c for c in transport.commands) >= 2
+    assert finished.status_text is None
+
+
+def test_reboot_required_install_times_out_when_the_host_never_reboots(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    """Pinging back right after Installed is exactly the false success this
+    guards against: no reboot means the package isn't active yet."""
+    transport = FakeTransport(
+        responses={"show installer package ": REBOOT_DETAIL, "boot_id": BOOT_A}
+    )
+    service, _ = _reboot_service(store, creds, packages, inventory, transport, probes=[True])
+
+    finished, messages = _install(service, store)
+
+    assert finished.status is JobStatus.TIMED_OUT
+    assert "has not rebooted since the install" in (finished.error or "")
+    assert "confirmed after reboot" not in messages
+
+
+def test_reboot_required_install_fails_when_the_package_is_gone_after_reboot(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    transport = FakeTransport(
+        responses={
+            "show installer package ": [REBOOT_DETAIL, "Status:           Imported"],
+            "boot_id": [BOOT_A, BOOT_A, BOOT_B],
+        }
+    )
+    service, _ = _reboot_service(store, creds, packages, inventory, transport, probes=[False, True])
+
+    finished, _ = _install(service, store)
+
+    assert finished.status is JobStatus.FAILED
+    assert "after the reboot" in (finished.error or "")
+    assert "'Imported'" in (finished.error or "")
+
+
+def test_reboot_required_install_notices_a_reboot_that_already_happened(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    """The install poll can lose contact mid-reboot and read Installed once
+    the host is back: the boot id has already changed, so there is no going
+    down left to wait for."""
+    transport = FakeTransport(
+        responses={"show installer package ": REBOOT_DETAIL, "boot_id": [BOOT_A, BOOT_B]}
+    )
+    service, seen = _reboot_service(store, creds, packages, inventory, transport, probes=[True])
+
+    finished, messages = _install(service, store)
+
+    assert finished.status is JobStatus.SUCCEEDED, finished.error
+    assert "has already rebooted since the install" in messages
+    assert seen == [True]  # only the "is it back up" probe
+
+
+def test_reboot_required_install_without_a_boot_id_relies_on_seeing_it_go_down(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    transport = FakeTransport(responses={"show installer package ": REBOOT_DETAIL})
+    service, _ = _reboot_service(
+        store, creds, packages, inventory, transport, probes=[True, False, True]
+    )
+
+    finished, messages = _install(service, store)
+
+    assert finished.status is JobStatus.SUCCEEDED, finished.error
+    assert "it went down and came back (boot id unreadable)" in messages
+
+
+def test_reboot_required_install_times_out_when_the_host_does_not_come_back(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    transport = FakeTransport(
+        responses={"show installer package ": REBOOT_DETAIL, "boot_id": BOOT_A}
+    )
+    service, _ = _reboot_service(store, creds, packages, inventory, transport, probes=[False])
+
+    finished, _ = _install(service, store)
+
+    assert finished.status is JobStatus.TIMED_OUT
+    assert "did not respond" in (finished.error or "")
+
+
+def test_install_without_a_reboot_does_not_wait_for_one(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    transport = FakeTransport(
+        responses={"show installer package ": "Status:  Installed\nRequires reboot:  false"}
+    )
+    service, seen = _reboot_service(store, creds, packages, inventory, transport, probes=[True])
+
+    finished, messages = _install(service, store)
+
+    assert finished.status is JobStatus.SUCCEEDED, finished.error
+    assert seen == []
+    assert "requires a reboot" not in messages
