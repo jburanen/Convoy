@@ -54,6 +54,7 @@ from pathlib import Path
 from ..cpuse import CPUSE, DEFAULT_STAGING_DIR
 from ..credentials import CredentialBundle, JobCredentialVault
 from ..deployment_agent import (
+    collapse_rpm_progress,
     da_build_from_filename,
     extract_da_rpm,
     parse_agent_build,
@@ -411,7 +412,7 @@ class DeploymentAgentService:
         command = f"rpm -Uhv --force {shlex.quote(remote_rpm)}"
         ctx.log(f"$ {command}")
         result = client.run_bash(command, timeout=_RPM_TIMEOUT)
-        output = (result.stdout + result.stderr).strip()
+        output = collapse_rpm_progress((result.stdout + result.stderr).strip())
         if output:
             ctx.log(f"rpm output:\n{output}")
         if not result.ok:

@@ -9,6 +9,14 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.10
+
+**Readable rpm output in the CPUSE agent update log.** rpm redraws its
+hash-mark progress bars in place dozens of times per line, which the job log
+captured as one long run of "( 2%)# ( 4%)## …". Each bar now appears once, in
+its final state, for example `1:CPda-00-00 ################################# [100%]`.
+Other rpm output is unchanged.
+
 ## v1.6.9
 
 **Every refresh is the same full refresh, and it now pings the host.** The

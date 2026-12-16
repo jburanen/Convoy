@@ -185,11 +185,53 @@ def parse_post_install_log(text: str) -> PostInstallResult:
     return PostInstallResult(done=POST_INSTALL_DONE in text, steps=steps)
 
 
+# One rpm progress figure: "( 42%)" while running, "[100%]" when done.
+_PCT_RE = re.compile(r"[\[(]\s*\d{1,3}%[\])]")
+# A line's label, then nothing but hash marks, progress figures and spaces.
+_PROGRESS_LINE_RE = re.compile(r"^(?P<label>.*?)(?P<bar>(?:#|\s|[\[(]\s*\d{1,3}%[\])])+)$")
+
+
+def collapse_rpm_progress(output: str) -> str:
+    """Reduce each of ``rpm -h``'s hash-mark progress bars to its final state.
+
+    On a terminal rpm redraws a bar in place, dozens of times per package, so
+    a captured line reads "label (  2%)# (  4%)## ... [100%]". Each such line
+    becomes "label ####...# [100%]" (or wherever the bar stopped). Lines that
+    aren't progress bars, and bars drawn only once, are left as they are."""
+    out: list[str] = []
+    for line in output.split("\n"):
+        parts = [p for p in line.split("\r") if p.strip()]
+        if not parts:
+            out.append(line.replace("\r", ""))
+            continue
+        first, last = parts[0], parts[-1]
+        redrawn = len(parts) > 1
+        match = _PROGRESS_LINE_RE.match(last)
+        if match is None or not _PCT_RE.search(match.group("bar")):
+            out.append(last if redrawn else line)
+            continue
+        figures = _PCT_RE.findall(match.group("bar"))
+        if len(figures) < 2 and not redrawn:
+            out.append(line)  # drawn once: nothing to collapse
+            continue
+        label = match.group("label").rstrip()
+        if not label and redrawn:
+            # The label was drawn once, before the first redraw.
+            head = _PROGRESS_LINE_RE.match(first)
+            label = (head.group("label") if head else first).rstrip()
+        bar = match.group("bar")
+        before_figure = bar[: bar.rfind(figures[-1])].rstrip()
+        hashes = before_figure[len(before_figure.rstrip("#")) :]
+        out.append(" ".join(part for part in (label, hashes, figures[-1]) if part))
+    return "\n".join(out)
+
+
 __all__ = [
     "POST_INSTALL_COMMANDS",
     "POST_INSTALL_DONE",
     "ExtractedRpm",
     "PostInstallResult",
+    "collapse_rpm_progress",
     "da_build_from_filename",
     "extract_da_rpm",
     "is_da_package",

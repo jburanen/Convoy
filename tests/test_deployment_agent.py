@@ -10,6 +10,7 @@ import pytest
 
 from convoy.deployment_agent import (
     POST_INSTALL_DONE,
+    collapse_rpm_progress,
     da_build_from_filename,
     extract_da_rpm,
     is_da_package,
@@ -162,3 +163,43 @@ def test_package_record_exposes_da_build_in_api_json() -> None:
     # Round-trips: the derived field in a dump doesn't break re-validation.
     dumped = record("DeploymentAgent_000002885_1.tgz").model_dump()
     assert PackageRecord.model_validate(dumped).da_build == 2885
+
+
+# rpm -Uhv as captured from a real Gaia host: every bar redrawn in place.
+_RPM_REAL = (
+    "Preparing...                                                            (100%)#"
+    "                                 (100%)##                                (100%)"
+    "################################# (100%)################################# [100%]\n"
+    "cpwd_admin: \n"
+    "Updating / installing...\n"
+    "   1:CPda-00-00                                                         (  2%)#"
+    "                                 (  4%)##                                ( 99%)"
+    "################################# [100%]"
+)
+
+
+def test_collapse_rpm_progress_keeps_each_bars_final_state() -> None:
+    assert collapse_rpm_progress(_RPM_REAL) == (
+        "Preparing... ################################# [100%]\n"
+        "cpwd_admin: \n"
+        "Updating / installing...\n"
+        "   1:CPda-00-00 ################################# [100%]"
+    )
+
+
+def test_collapse_rpm_progress_handles_carriage_return_redraws() -> None:
+    assert collapse_rpm_progress("Preparing...\r##### ( 50%)\r########## [100%]") == (
+        "Preparing... ########## [100%]"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Preparing...    ########################################### [100%]",  # drawn once
+        "error: unpacking of archive failed (50%) on file",
+        "",
+    ],
+)
+def test_collapse_rpm_progress_leaves_other_lines_alone(text: str) -> None:
+    assert collapse_rpm_progress(text) == text
