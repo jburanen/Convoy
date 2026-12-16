@@ -162,6 +162,7 @@ These gates define the major version releases - the milestones may change in the
 🤞 Add syslog output  
 🤞 Use ICMP ping for job status monitoring where the host answers it (e.g. Spark's reboot wait, which currently probes the SSH port over TCP), now that each refresh records whether ping works  
 ✨ Prune/mask Spark job output to only relevant lines  
+🤞 Allow Spark image transfers (spark.scp) and Upload to Mgmt (pkgs.push) to be cancelled mid-copy with the partial file cleaned up, as CPUSE imports now are  
 
 Shipped fixes are documented in [CHANGELOG.md](CHANGELOG.md) — an item closed here moves into that file under the version that resolves it.  
 
