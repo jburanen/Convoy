@@ -38,6 +38,7 @@ import json
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 _HF_CONFIG_NAME = "hf.config"
 _CONDITIONS_SET_NAME = "conditions_set.json"
@@ -155,7 +156,7 @@ def _parse_compatibility_note(data: bytes) -> str | None:
     return description or None
 
 
-def _find_metadata(fileobj: io.IOBase, depth: int) -> tuple[bytes, bytes | None] | None:
+def _find_metadata(fileobj: IO[bytes], depth: int) -> tuple[bytes, bytes | None] | None:
     """Depth-first search for the archive-root ``hf.config`` — preferring a
     root-level file (``member.name`` with no directory component) over one
     nested under ``crs/<component>/``. BUNDLE-type packages ship both: one
