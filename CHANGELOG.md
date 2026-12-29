@@ -9,6 +9,35 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.7.0
+
+**New: pre- and post-flight checks on installs.** The install confirmation for
+CPUSE and Spark now offers commands to run before and after the patch, showing
+only those that suit the host. "Save as environment default" there keeps the
+selection for next time.
+
+| Host | Commands |
+|---|---|
+| Firewalls, cluster members, Spark | `fw stat`, `show bgp peers`, `vpn tu tlist`, `show route` |
+| SMS | `show route`, `cpstat mg` |
+| MDS and MLM | `show route`, `mdsstat` |
+| SmartEvent | `show route`, `cpstat cpsemd` |
+| Log server | `show route` |
+
+- If everything matches, the job succeeds and its log includes the post-flight
+  output of each command.
+- If anything differs, the job ends as **succeeded (!)** in orange, with the
+  differences and both outputs in its log and a note to review them.
+- Values that change on their own (policy install date, BGP uptime and update
+  counts, route cost and age, `mdsstat` process IDs) and the order of entries are ignored.
+- BGP sessions and VPN tunnels take time to return after a reboot, so a check
+  that differs is repeated for up to five minutes (15 for
+  `mdsstat` and `cpstat`) before it counts.
+- For a cluster member, the dialog notes that a failover can cause harmless
+  differences.
+- If a selected command can't be run before the install, the job fails without
+  installing anything.
+
 ## v1.6.15
 
 **Spark upgrade output is trimmed to the lines that matter.** The job log now

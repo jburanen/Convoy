@@ -38,6 +38,12 @@ class JobTimedOut(Exception):
     recheck (see services/patching.py's recheck_import)."""
 
 
+class JobSucceededWithWarning(Exception):
+    """Raised inside a handler, as its last act, when the work itself succeeded
+    but something needs the operator's eye — finishes the job as SUCCEEDED_WARN
+    with the message as its note (see services/flight_ops.py)."""
+
+
 class JobContext:
     """What a handler gets: its job row, progress logging, and cancel checks."""
 
@@ -275,6 +281,9 @@ class JobRunner:
             except JobTimedOut as exc:
                 self._store.finish_job(job.id, JobStatus.TIMED_OUT, error=str(exc))
                 ctx.log(f"job timed out: {exc}", level="warning")
+            except JobSucceededWithWarning as exc:
+                self._store.finish_job(job.id, JobStatus.SUCCEEDED_WARN, error=str(exc))
+                ctx.log(f"job succeeded (!): {exc}", level="warning")
             except Exception as exc:  # job boundary: record failure, don't crash the runner
                 error = f"{type(exc).__name__}: {exc}"
                 self._store.finish_job(job.id, JobStatus.FAILED, error=error)

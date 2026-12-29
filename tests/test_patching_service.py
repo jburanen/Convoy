@@ -28,6 +28,7 @@ from convoy.packages import PackageStore
 from convoy.services.common import EnvironmentRegistry, HostConnector
 from convoy.services.patching import LOW_SPACE_OVERRIDABLE, PatchingService
 from convoy.store import JobStatus, Store
+from convoy.transport.ssh import GaiaShell
 
 from .fakes import DA_BUILD, SHOW_PACKAGES_ALL, FakeTransport, make_factory
 
@@ -2024,3 +2025,158 @@ def test_install_without_a_reboot_does_not_wait_for_one(
     assert finished.status is JobStatus.SUCCEEDED, finished.error
     assert seen == []
     assert "requires a reboot" not in messages
+
+
+# -- pre-/post-flight checks ---------------------------------------------------------
+
+BGP_UP = (
+    "PeerID      AS     Routes  ActRts  State        InUpds  OutUpds  Uptime\n"
+    "192.0.2.1   64512  6       6       Established  9       2        1d16h"
+)
+BGP_DOWN = BGP_UP.replace("Established", "Idle       ")
+
+
+def _flight_install(  # type: ignore[no-untyped-def]
+    store: Store,
+    creds: CredentialStore,
+    packages: PackageStore,
+    inventory: Inventory,
+    transport: FakeTransport,
+    *,
+    settle: float = 0,
+    checks: tuple[str, ...] = ("bgp_peers",),
+    host: str = "fw-01",
+):
+    _assign(store, inventory, host)
+    service, _ = _reboot_service(store, creds, packages, inventory, transport, probes=[True])
+    service._flight_settle_timeout = settle
+    service._flight_poll_interval = 0
+    job = service.submit_install(
+        "default",
+        host,
+        "Check_Point_R81_20_T89",
+        confirmed=True,
+        verify_first=False,
+        flight_checks=checks,
+    )
+    _run(service)
+    return store.get_job(job.id), [e.message for e in store.events(job.id)]
+
+
+def _flight_transport(bgp: object) -> FakeTransport:
+    return FakeTransport(
+        responses={
+            "show installer package ": "Status: Installed\nRequires reboot: false",
+            "show bgp peers": bgp,  # type: ignore[dict-item]
+        }
+    )
+
+
+def test_matching_post_flight_succeeds_and_logs_its_output(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    after = BGP_UP.replace("1d16h", "00:00:42")
+    transport = _flight_transport([BGP_UP, after])
+    job, messages = _flight_install(store, creds, packages, inventory, transport)
+    assert job.status is JobStatus.SUCCEEDED, job.error
+    assert job.params["flight_checks"] == ["bgp_peers"]
+    assert any("matches pre-flight" in m and "00:00:42" in m for m in messages)
+    assert not any("1d16h" in m for m in messages)  # only the post-flight output
+    # The baseline is taken before the install command is issued.
+    order = [c for c in transport.commands if "bgp" in c or "installer install" in c]
+    assert "bgp" in order[0] and "installer install" in order[1]
+
+
+def test_differing_post_flight_ends_as_succeeded_warn_with_both_outputs(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    job, messages = _flight_install(
+        store, creds, packages, inventory, _flight_transport([BGP_UP, BGP_DOWN])
+    )
+    assert job.status is JobStatus.SUCCEEDED_WARN
+    assert job.status.is_terminal
+    assert "show bgp peers" in (job.error or "") and "Review" in (job.error or "")
+    assert any(m.startswith("pre-flight `show bgp peers`") and BGP_UP in m for m in messages)
+    assert any(m.startswith("post-flight `show bgp peers`") and BGP_DOWN in m for m in messages)
+
+
+def test_post_flight_waits_for_a_session_that_is_still_coming_up(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    job, _ = _flight_install(
+        store,
+        creds,
+        packages,
+        inventory,
+        _flight_transport([BGP_UP, BGP_DOWN, BGP_DOWN, BGP_UP]),
+        settle=30,
+    )
+    assert job.status is JobStatus.SUCCEEDED, job.error
+
+
+def test_pre_flight_that_cannot_run_stops_before_installing(
+    store: Store,
+    creds: CredentialStore,
+    packages: PackageStore,
+    inventory: Inventory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = _flight_transport(BGP_UP)
+    real_run = transport.run
+
+    def run(command: str, *, timeout: float | None = None):  # type: ignore[no-untyped-def]
+        if "bgp" in command:
+            raise TransportError("timed out")
+        return real_run(command, timeout=timeout)
+
+    monkeypatch.setattr(transport, "run", run)
+    job, _ = _flight_install(store, creds, packages, inventory, transport)
+    assert job.status is JobStatus.FAILED
+    assert "nothing was installed" in (job.error or "")
+    assert not any("installer install" in c for c in transport.commands)
+
+
+def test_failed_install_does_not_run_post_flight(
+    store: Store, creds: CredentialStore, packages: PackageStore, inventory: Inventory
+) -> None:
+    transport = _flight_transport(BGP_UP)
+    transport.responses["installer install"] = (1, "no such package")
+    job, _ = _flight_install(store, creds, packages, inventory, transport)
+    assert job.status is JobStatus.FAILED
+    assert sum("bgp" in c for c in transport.commands) == 1
+
+
+@pytest.mark.parametrize(
+    ("shell", "wire"), [(GaiaShell.CLISH, "mdsstat"), (GaiaShell.EXPERT, "bash -lc mdsstat")]
+)
+def test_mdsstat_check_runs_in_expert_mode(
+    store: Store,
+    creds: CredentialStore,
+    packages: PackageStore,
+    inventory: Inventory,
+    shell: GaiaShell,
+    wire: str,
+) -> None:
+    table = "| Type | Name | IP address | FWM |\n| MDS | - | 192.0.2.210 | up {} |"
+    transport = _flight_transport(BGP_UP)
+    transport.shell = shell
+    transport.responses["mdsstat"] = [table.format(111), table.format(222)]
+    job, _ = _flight_install(
+        store,
+        creds,
+        packages,
+        inventory,
+        transport,
+        checks=("mdsstat", "routes"),
+        host="mgmt-02",
+    )
+    assert job.status is JobStatus.SUCCEEDED, job.error
+    assert [c for c in transport.bash_commands if "mdsstat" in c] == [wire, wire]
+    assert not any("show route" in c for c in transport.bash_commands)
+
+
+def test_flight_check_that_does_not_suit_the_host_is_refused(service: PatchingService) -> None:
+    with pytest.raises(JobError, match=r"mdsstat.*can't be used"):
+        service.submit_install(
+            "default", "mgmt-01", "Pkg", confirmed=True, flight_checks=["routes", "mdsstat"]
+        )

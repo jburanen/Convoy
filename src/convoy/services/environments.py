@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Iterable
 
 from ..config import Config
 from ..credentials import CredentialStore
@@ -26,6 +27,7 @@ from ..inventory import MANAGEMENT_PLANE_ROLES, Host, Inventory, Role, Site
 from ..reporting import get_logger
 from ..store import EnvHostRow, FirewallRow, Store
 from .common import ClientFactory, EnvironmentRegistry, HostConnector
+from .flight_ops import normalize_checks
 
 logger = get_logger(__name__)
 
@@ -191,6 +193,14 @@ class EnvironmentManager:
         checkbox — purely a UI default, doesn't change what any command does."""
         if not self._store.set_environment_skip_verify_default(name, skip):
             raise InventoryError(f"unknown environment: {name!r}")
+
+    def set_flight_checks_default(self, name: str, checks: Iterable[str]) -> list[str]:
+        """Set which pre-/post-flight checks the install dialog pre-selects —
+        purely a UI default. Returns the list as saved."""
+        saved = normalize_checks(checks)
+        if not self._store.set_environment_flight_checks_default(name, saved):
+            raise InventoryError(f"unknown environment: {name!r}")
+        return saved
 
     def set_credential_storage(self, name: str, enabled: bool) -> int:
         """Enable or disable credential storage for an environment.

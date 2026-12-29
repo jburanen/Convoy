@@ -793,6 +793,26 @@
     </div>
     <div id="confirm-modal-subject" class="confirm-subject hidden"></div>
     <p id="confirm-modal-message" class="hint"></p>
+    <!-- Install confirmations only (confirmInstall in app.js). Values are
+         flightcheck.FlightCheck's; only those that suit the host's role are
+         shown (flight_checks on its row from the API). -->
+    <fieldset id="confirm-modal-flight" class="flight-checks hidden">
+      <legend>Pre- and post-flight checks</legend>
+      <p class="hint">Selected commands run before and after the install. If the results differ,
+        the job is marked "succeeded (!)" for you to review.</p>
+      <label><input type="checkbox" value="fw_stat"> <span class="mono">fw stat</span> <span class="hint">policy and interfaces</span></label>
+      <label><input type="checkbox" value="bgp_peers"> <span class="mono">show bgp peers</span> <span class="hint">peers, state and route counts</span></label>
+      <label><input type="checkbox" value="vpn_tunnels"> <span class="mono">vpn tu tlist</span> <span class="hint">active Site-to-Site tunnels</span></label>
+      <label><input type="checkbox" value="routes"> <span class="mono">show route</span> <span class="hint">routes and next hops</span></label>
+      <label><input type="checkbox" value="mdsstat"> <span class="mono">mdsstat</span> <span class="hint">CPM and per-domain process states (expert mode)</span></label>
+      <label><input type="checkbox" value="cpstat_mg"> <span class="mono">cpstat mg</span> <span class="hint">started, active/standby and ICA status</span></label>
+      <label><input type="checkbox" value="cpstat_cpsemd"> <span class="mono">cpstat cpsemd</span> <span class="hint">SmartEvent process status</span></label>
+      <p id="confirm-modal-flight-cluster" class="hint flight-note hidden"><strong>Cluster member:</strong> if the
+        cluster fails over during the install, BGP sessions, VPN tunnels and dynamic routes can move to the other
+        member. <span class="mono">show bgp peers</span>, <span class="mono">vpn tu tlist</span> and
+        <span class="mono">show route</span> may then differ even when nothing is wrong.</p>
+      <button type="button" id="confirm-modal-flight-save" class="small secondary"></button>
+    </fieldset>
     <div class="cred-modal-actions">
       <button type="button" id="confirm-modal-ok"></button>
       <button type="button" id="confirm-modal-cancel" class="secondary">Cancel</button>

@@ -149,6 +149,11 @@ const PANEL_HELP = {
       "installs; the copy and download icons in each log's top-right corner take it as shown. Running jobs can be " +
       "cancelled at the next safe point.",
     full:
+      "<strong>succeeded (!)</strong> means the install worked, but a pre-flight check " +
+      "selected for it gave a different result afterwards: open the row to compare both " +
+      "outputs. Checks that differ are repeated for up to five minutes first (15 for " +
+      "<span class=\"mono\">mdsstat</span> and <span class=\"mono\">cpstat</span>), since sessions, tunnels and processes take time to " +
+      "return after a reboot. " +
       "Jobs older than a year are removed from this list, archived to " +
       "<span class=\"mono\">{{archivePath}}</span>, and stored there for three additional years.",
   },

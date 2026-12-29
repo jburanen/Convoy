@@ -48,6 +48,7 @@ Supporting features, all in the UI:
 - **Package store.** Upload CPUSE and Spark packages to a staging repo; upload once, distribute to many.
 - **Deployment Agent upgrade.** Update the CPUSE Deployment Agent on a Gaia host from a stored `DeploymentAgent_*.tgz` (sk92449's offline procedure), or have it update itself from Check Point's cloud. Downgrades are refused and the new build is confirmed; Spark is not applicable.
 - **Host state and reachability.** Each host's version, JHF, agent build, packages and cluster role are cached and refreshed on demand and after every job that touches the host. Every refresh also pings the host from Convoy and flags a host that answers SSH but not ping.
+- **Pre- and post-flight checks.** Optionally run the health commands that suit the host (`fw stat`, `show bgp peers`, `vpn tu tlist`, `show route`, and for management servers `mdsstat`, `cpstat mg` or `cpstat cpsemd`) before and after a CPUSE or Spark install. If the results differ, the job ends as "succeeded (!)" with both outputs in its log. The selection can be saved as each environment's default.
 - **Background jobs.** Every import/install/CDT action runs as a persisted job with a live progress log, cancellation (an import can be cancelled mid-copy, and the partial file is removed), and restart recovery. Job logs can be copied or downloaded.
 
 ## 🚀 Run it (Docker Compose)
@@ -150,7 +151,6 @@ These gates define the major version releases - the milestones may change in the
 
 #### Manual Patching (CPUSE)
 ⏫ During firewall discovery, collect all IPs from object topology and offer each as an option for the address to use for patching actions, or manually entered  
-🤞 Implement script that runs pre- and post-flight to collect status of target health (show routes, show bgp peers, vpn tu tlist, etc), compares the output from both runs and warns the admin if there is a difference  
 🤞 Some kind of sledgehammer to swing to release config/job lock from management server and firewalls if a job gets stranded/stuck  
 ✨ Separate firewalls into two panels? Spark and non-Spark  
 🤞 Leverage the firewall family identifier built into Spark filenames to limit choices  

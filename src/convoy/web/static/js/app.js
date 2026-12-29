@@ -238,7 +238,7 @@ let _confirmReturnFocus = null;
 // `subject` is the thing being acted on (e.g. a package filename): shown in
 // its own wrapping monospace box under the title, so the title stays short
 // however long the name is.
-function confirmDialog({ title, subject = "", message, confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false }) {
+function confirmDialog({ title, subject = "", message, confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false, flightChecks = false }) {
   // A second request while one is open (shouldn't happen, the modal blocks
   // the page) cancels the first rather than leaving its caller hanging.
   if (_confirmResolve) closeConfirmDialog(false);
@@ -249,13 +249,16 @@ function confirmDialog({ title, subject = "", message, confirmLabel = "Confirm",
   subjectEl.textContent = subject;
   subjectEl.classList.toggle("hidden", !subject);
   document.getElementById("confirm-modal-message").textContent = message;
+  document.getElementById("confirm-modal-flight").classList.toggle("hidden", !flightChecks);
   ok.textContent = confirmLabel;
   document.getElementById("confirm-modal-cancel").textContent = cancelLabel;
   ok.classList.toggle("danger", danger);
   modal.classList.toggle("danger", danger);
   _confirmReturnFocus = document.activeElement;
   modal.classList.remove("hidden");
-  (danger ? document.getElementById("confirm-modal-cancel") : ok).focus();
+  // Open at the top: focusing a button below the fold would scroll past the title.
+  modal.scrollTop = 0;
+  (danger ? document.getElementById("confirm-modal-cancel") : ok).focus({ preventScroll: true });
   return new Promise((resolve) => { _confirmResolve = resolve; });
 }
 
@@ -281,6 +284,84 @@ document.addEventListener("keydown", (ev) => {
   ev.stopImmediatePropagation();
   closeConfirmDialog(false);
 }, true);
+
+// The install confirmation: confirmDialog plus the pre-/post-flight checks,
+// pre-selected from the environment's saved default. Only the checks that suit
+// the host are shown (`row`, see markFlightChecks). Resolves the selected
+// check ids ([] = none), or null when cancelled.
+async function confirmInstall({ env, row, ...options }) {
+  const offered = (row.dataset.flightChecks || "").split(" ").filter(Boolean);
+  const defaults = envFlightDefault[env] ?? [];
+  for (const box of flightCheckBoxes()) {
+    const shown = offered.includes(box.value);
+    box.closest("label").classList.toggle("hidden", !shown);
+    box.disabled = !shown;
+    box.checked = shown && defaults.includes(box.value);
+  }
+  document.getElementById("confirm-modal-flight-cluster")
+    .classList.toggle("hidden", row.dataset.clusterMember !== "1");
+  flightChecksEnv = env;
+  syncFlightSaveButton();
+  const sure = await confirmDialog({ ...options, confirmLabel: "Install", danger: true, flightChecks: true });
+  return sure ? selectedFlightChecks() : null;
+}
+
+let flightChecksEnv = null;
+
+function flightCheckBoxes() {
+  return [...document.querySelectorAll("#confirm-modal-flight input")];
+}
+
+// Records on a server/firewall table row what confirmInstall needs to know.
+function markFlightChecks(row, state) {
+  row.dataset.flightChecks = (state?.flight_checks ?? []).join(" ");
+  row.dataset.clusterMember =
+    state?.role === "cluster_member" || state?.cluster_name ? "1" : "";
+}
+
+function selectedFlightChecks() {
+  return flightCheckBoxes().filter((box) => box.checked).map((box) => box.value);
+}
+
+// The environment's default with this host's selection applied. Checks not
+// shown for this host keep their saved setting, so saving from a firewall
+// doesn't clear what was saved from a management server.
+function mergedFlightDefault() {
+  const boxes = flightCheckBoxes();
+  const saved = envFlightDefault[flightChecksEnv] ?? [];
+  return boxes
+    .filter((box) => (box.disabled ? saved.includes(box.value) : box.checked))
+    .map((box) => box.value);
+}
+
+// Doubles as the saved/unsaved indicator: disabled while the selection
+// already is the environment's default.
+function syncFlightSaveButton() {
+  const btn = document.getElementById("confirm-modal-flight-save");
+  const saved = envFlightDefault[flightChecksEnv] ?? [];
+  const isDefault = mergedFlightDefault().join() === saved.join();
+  btn.disabled = isDefault;
+  btn.textContent = isDefault
+    ? "Saved as environment default"
+    : "Save as environment default";
+}
+
+document.getElementById("confirm-modal-flight").addEventListener("change", syncFlightSaveButton);
+document.getElementById("confirm-modal-flight-save").addEventListener("click", async (ev) => {
+  const env = flightChecksEnv;
+  ev.currentTarget.disabled = true;
+  try {
+    const saved = await api(`/api/environments/${encodeURIComponent(env)}/flight-checks-default`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ flight_checks: mergedFlightDefault() }),
+    });
+    envFlightDefault[env] = saved.flight_checks;
+  } catch (e) {
+    toast("Could not save the default checks: " + e.message, "error");
+  }
+  syncFlightSaveButton();
+});
 
 // Fills a "pick a stored package" <select> (the bulk-import pickers on the
 // CPUSE/Firewalls panels, and the CDT tab's own). Called both by each of
@@ -448,6 +529,8 @@ function storageEnabled(name = currentEnv) {
 // Per-environment default for the Management tab's "skip verify" install
 // checkbox, refreshed by loadEnvironments — see loadServers().
 let envSkipVerifyDefault = {}; // name -> boolean
+// Pre-/post-flight checks the install dialog pre-selects (confirmInstall).
+let envFlightDefault = {}; // name -> [check id]
 
 // Sentinel picker value that opens the new-environment modal instead of
 // selecting an environment.
@@ -612,6 +695,7 @@ async function loadEnvironments() {
   const envs = await api("/api/environments");
   envStorage = Object.fromEntries(envs.map((e) => [e.name, e.credential_storage_enabled]));
   envSkipVerifyDefault = Object.fromEntries(envs.map((e) => [e.name, e.skip_verify_by_default]));
+  envFlightDefault = Object.fromEntries(envs.map((e) => [e.name, e.flight_checks_default ?? []]));
   envIsMds = Object.fromEntries(envs.map((e) => [e.name, e.is_mds]));
   envApiOnly = Object.fromEntries(envs.map((e) => [e.name, e.api_only]));
   picker.replaceChildren();
@@ -697,7 +781,8 @@ function environmentIsPristine(env) {
     !env.is_mds &&
     !env.api_only &&
     !env.credential_storage_enabled &&
-    !env.skip_verify_by_default;
+    !env.skip_verify_by_default &&
+    !env.flight_checks_default?.length;
 }
 
 async function maybeShowWelcome(envs) {
@@ -2785,6 +2870,7 @@ async function loadServers() {
           await refreshState(srv.name, row, stateRow);
         }
       });
+    markFlightChecks(row, stateByName.get(srv.name));
     row.querySelector(".btn-install").addEventListener("click", () => installPackage(srv.name, row));
     row.querySelector(".btn-uninstall").addEventListener("click", () => openUninstallModal("server", srv.name, row));
     // The name itself is a second Edit trigger, mirroring the Firewalls
@@ -3303,17 +3389,17 @@ async function installPackage(name, row) {
   const packageId = select.value;
   const verifyFirst = !row.querySelector(".skip-verify").checked;
   // Installs can REBOOT the management server — always confirm explicitly.
-  const sure = await confirmDialog({
+  const flightChecks = await confirmInstall({
+    env: currentEnv,
+    row,
     title: `Install on ${name}?`,
     subject: packageId,
     message:
       (verifyFirst ? "" : "Skipping `installer verify`, installing directly.\n\n") +
       "This may reboot the management server when it completes. " +
       "Make sure this is inside a maintenance window and any HA peer is healthy.",
-    confirmLabel: "Install",
-    danger: true,
   });
-  if (!sure) return;
+  if (flightChecks === null) return;
   const extra = await operationCredentials(name, "install a package", currentEnv, true);
   if (extra === null) return;
   try {
@@ -3324,6 +3410,7 @@ async function installPackage(name, row) {
         package_id: packageId,
         confirmed: true,
         verify_first: verifyFirst,
+        flight_checks: flightChecks,
         ...extra,
       }),
     });
@@ -3753,6 +3840,7 @@ async function loadFirewalls() {
     // syncActionButtons (skip-verify hiding) — set before renderInstallSelect
     // below, which triggers the latter.
     row.dataset.role = fw.role;
+    markFlightChecks(row, state);
     // Read by installFirewallPackage's Spark major-version mismatch check —
     // kept in sync on every refresh too (see refreshFirewallState below).
     row.dataset.version = state?.version || "";
@@ -4178,17 +4266,17 @@ async function installFirewallPackage(name, row) {
     }
   }
   // Installs can REBOOT the firewall — always confirm explicitly.
-  const sure = await confirmDialog({
+  const flightChecks = await confirmInstall({
+    env: currentEnv,
+    row,
     title: `Install on ${name}?`,
     subject: packageId,
     message:
       (!isSpark && !verifyFirst ? "Skipping `installer verify`, installing directly.\n\n" : "") +
       "This may reboot the firewall when it completes. " +
       "Make sure this is inside a maintenance window and any HA peer is healthy.",
-    confirmLabel: "Install",
-    danger: true,
   });
-  if (!sure) return;
+  if (flightChecks === null) return;
   const extra = await operationCredentials(name, "install a package", currentEnv, true);
   if (extra === null) return;
   try {
@@ -4199,6 +4287,7 @@ async function installFirewallPackage(name, row) {
         package_id: packageId,
         confirmed: true,
         verify_first: verifyFirst,
+        flight_checks: flightChecks,
         ...extra,
       }),
     });
@@ -5942,7 +6031,7 @@ const PROV_JOB_KINDS = ["prov.add", "prov.edit", "prov.delete"];
 // CRED_JOB_KINDS above.
 const CONNECT_PRIMARY_JOB_KIND = "prov.connect";
 const lastJobStatus = new Map();
-const TERMINAL_JOB_STATUSES = ["succeeded", "failed", "cancelled", "interrupted", "timed_out"];
+const TERMINAL_JOB_STATUSES = ["succeeded", "succeeded_warn", "failed", "cancelled", "interrupted", "timed_out"];
 
 // Polls a single job until it's terminal (or timeoutMs elapses). Used only
 // where the caller has a real, immediate correctness dependency on the job
@@ -5976,7 +6065,12 @@ function jobStatusClass(status) {
   // "warn", not "err" — running/pending are still in progress, and a timed-out
   // import isn't a verdict (CPUSE may still be working); it may yet resolve to
   // succeeded via the Jobs tab's "Check status" recheck.
-  return status === "running" || status === "pending" || status === "timed_out" ? "warn" : "err";
+  // succeeded_warn: installed, but post-flight differs from pre-flight.
+  return ["running", "pending", "timed_out", "succeeded_warn"].includes(status) ? "warn" : "err";
+}
+
+function jobStatusLabel(status) {
+  return status === "succeeded_warn" ? "succeeded (!)" : status;
 }
 
 // Fills in one job row's cells/badge/cancel-button visibility. Never touches
@@ -6022,7 +6116,7 @@ function renderJobRow(row, job) {
   row.dataset.jobTarget = job.target ?? "";
   row.querySelector(".job-user").textContent = job.username ?? "";
   const badge = row.querySelector(".job-status .badge");
-  badge.textContent = job.status;
+  badge.textContent = jobStatusLabel(job.status);
   badge.className = "badge " + jobStatusClass(job.status); // reset, not add — status can change
   row.querySelector(".job-started").textContent = fmtTime(job.started_at ?? job.created_at);
   const errorCell = row.querySelector(".job-error");
@@ -6280,7 +6374,7 @@ async function loadJobFacets() {
     const selected = new Set([...select.selectedOptions].map((o) => o.value));
     select.replaceChildren();
     for (const value of facets[JOBS_FACETS_KEY[field]]) {
-      const opt = new Option(value, value);
+      const opt = new Option(field === "status" ? jobStatusLabel(value) : value, value);
       opt.selected = selected.has(value);
       select.appendChild(opt);
     }

@@ -65,7 +65,7 @@ import posixpath
 import re
 import shlex
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -77,6 +77,7 @@ from ..errors import (
     TransportError,
     TransportTimeoutError,
 )
+from ..flightcheck import FlightCheck
 from ..inventory import Host
 from ..jobs import JobContext, JobRunner, JobTimedOut
 from ..packages import PackageStore, check_filename, package_kind
@@ -102,6 +103,15 @@ from .common import (
     require_expert_password,
     submit_host_job,
     verify_uploaded_file,
+)
+from .flight_ops import (
+    SETTLE_POLL_INTERVAL,
+    SETTLE_TIMEOUT,
+    Baseline,
+    checks_for_host,
+    job_checks,
+    post_flight,
+    pre_flight,
 )
 
 __all__ = [
@@ -339,6 +349,8 @@ class SparkPatchingService:
         ping_poll_interval: float = _PING_POLL_INTERVAL,
         reconnect_timeout: float = _RECONNECT_TIMEOUT,
         reconnect_poll_interval: float = _RECONNECT_POLL_INTERVAL,
+        flight_settle_timeout: float = SETTLE_TIMEOUT,
+        flight_poll_interval: float = SETTLE_POLL_INTERVAL,
     ) -> None:
         self.runner = runner
         self.registry = registry
@@ -358,6 +370,8 @@ class SparkPatchingService:
         self._ping_poll_interval = ping_poll_interval
         self._reconnect_timeout = reconnect_timeout
         self._reconnect_poll_interval = reconnect_poll_interval
+        self._flight_settle_timeout = flight_settle_timeout
+        self._flight_poll_interval = flight_poll_interval
         runner.register(JOB_TEST_CREDENTIALS, self._test_credentials_job)
         runner.register(JOB_TRANSFER, self._transfer_job)
         runner.register(JOB_INSTALL, self._install_job)
@@ -475,6 +489,7 @@ class SparkPatchingService:
         package_filename: str,
         *,
         confirmed: bool,
+        flight_checks: Sequence[FlightCheck | str] = (),
         credentials: CredentialBundle | None = None,
         triggered_by: str | None = None,
     ) -> JobRecord:
@@ -486,7 +501,9 @@ class SparkPatchingService:
         and that can't be undone or cancelled. Doesn't re-check device state
         before enqueuing (same trust-the-picker posture as CPUSE's
         submit_install) — a package that was never actually transferred
-        fails at the device, surfaced as an ordinary job failure."""
+        fails at the device, surfaced as an ordinary job failure.
+        ``flight_checks`` are run before and after, and compared (see
+        flight_ops.py)."""
         if not confirmed:
             raise JobError(
                 "install requires explicit confirmation — the firewall reboots on its own "
@@ -515,7 +532,10 @@ class SparkPatchingService:
             host,
             JOB_INSTALL,
             store=self._store,
-            params={"package": package_filename},
+            params={
+                "package": package_filename,
+                "flight_checks": checks_for_host(flight_checks, host),
+            },
             credentials=credentials,
             triggered_by=triggered_by,
             require_expert=True,
@@ -855,6 +875,15 @@ class SparkPatchingService:
         bundle = self._resolve_bundle(connector, host, ctx)
         expert_password = require_expert_password(bundle, host)  # no SSH before this
 
+        baseline: Baseline = {}
+        if checks := job_checks(ctx.job):
+            ctx.log(f"connecting over SSH to {host.name} (pre-flight checks)")
+            client = self._connect(connector, host, bundle)
+            try:
+                baseline = pre_flight(client, checks, ctx)
+            finally:
+                _safe_close(client)
+
         self._run_upgrade(connector, host, bundle, expert_password, remote_path, ctx)
         self._unmark_staged(ctx.job.environment, host.name, package)
 
@@ -885,6 +914,13 @@ class SparkPatchingService:
             )
         ctx.log(f"confirmed: fw ver reports build {actual_build}, matching {package!r} — {version}")
         ctx.set_status(None)
+        post_flight(
+            lambda: self._connect(connector, host, bundle),
+            baseline,
+            ctx,
+            settle_timeout=self._flight_settle_timeout,
+            poll_interval=self._flight_poll_interval,
+        )
 
     def _run_upgrade(
         self,

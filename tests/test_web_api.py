@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from convoy import __version__ as convoy_version
 from convoy.config import Config, EnvironmentDef, Paths
 from convoy.credentials import MASTER_KEY_ENV
+from convoy.flightcheck import FlightCheck
 from convoy.release_check import ReleaseChecker
 from convoy.store import JobRecord, JobStatus
 from convoy.web import app as web_app
@@ -281,6 +282,7 @@ def test_environments_endpoint(client: TestClient) -> None:
             "is_mds": False,
             "api_only": False,
             "skip_verify_by_default": False,
+            "flight_checks_default": [],
         }
     ]
 
@@ -377,6 +379,40 @@ def test_set_skip_verify_default_unknown_environment_404s(client: TestClient) ->
         "/api/environments/nope/skip-verify-default", json={"skip_verify_by_default": True}
     )
     assert resp.status_code == 404
+
+
+def test_flight_checks_default_is_saved_per_environment_and_survives_rename(
+    client: TestClient,
+) -> None:
+    def defaults() -> dict[str, list[str]]:
+        envs = client.get("/api/environments").json()
+        return {e["name"]: e["flight_checks_default"] for e in envs}
+
+    client.post("/api/environments", json={"name": "dmz"})
+    assert defaults()["dmz"] == []
+    url = "/api/environments/{}/flight-checks-default"
+    resp = client.post(url.format("dmz"), json={"flight_checks": ["routes", "fw_stat"]})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"flight_checks": ["fw_stat", "routes"]}
+    client.post("/api/environments/dmz/rename", json={"name": "edge"})
+    assert defaults() == {"default": [], "edge": ["fw_stat", "routes"]}
+
+    assert client.post(url.format("nope"), json={"flight_checks": []}).status_code == 404
+    assert client.post(url.format("edge"), json={"flight_checks": ["rm"]}).status_code == 422
+
+
+def test_host_rows_carry_the_flight_checks_that_suit_them(client: TestClient) -> None:
+    servers = client.get("/api/env/default/servers").json()
+    assert servers[0]["flight_checks"] == ["routes", "cpstat_mg"]
+    _add_firewall(client, name="fw-x", address="192.0.2.70", role="firewall")
+    firewalls = client.get("/api/env/default/firewalls").json()
+    assert firewalls[0]["flight_checks"] == ["fw_stat", "bgp_peers", "vpn_tunnels", "routes"]
+
+
+def test_install_dialog_offers_every_flight_check(client: TestClient) -> None:
+    page = client.get("/").text
+    for check in FlightCheck:
+        assert f'value="{check.value}"> <span class="mono">{check.command}<' in page
 
 
 def test_storage_disabled_env_rejects_stored_credentials(client: TestClient) -> None:

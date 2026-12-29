@@ -99,6 +99,7 @@ from ..errors import (
     PreCheckError,
     TransportError,
 )
+from ..flightcheck import FlightCheck
 from ..hfconfig import HfConfig, extract_hf_config
 from ..inventory import Host
 from ..jobs import JobCancelled, JobContext, JobRunner, JobTimedOut
@@ -117,6 +118,15 @@ from .common import (
     remote_free_bytes,
     submit_host_job,
     verify_uploaded_file,
+)
+from .flight_ops import (
+    SETTLE_POLL_INTERVAL,
+    SETTLE_TIMEOUT,
+    Baseline,
+    checks_for_host,
+    job_checks,
+    post_flight,
+    pre_flight,
 )
 
 __all__ = [
@@ -414,6 +424,8 @@ class PatchingService:
         reboot_up_timeout: float = 1800.0,
         post_reboot_verify_timeout: float = 900.0,
         post_reboot_poll_interval: float = 15.0,
+        flight_settle_timeout: float = SETTLE_TIMEOUT,
+        flight_poll_interval: float = SETTLE_POLL_INTERVAL,
     ) -> None:
         self.runner = runner
         self.registry = registry
@@ -449,6 +461,8 @@ class PatchingService:
         self._reboot_up_timeout = reboot_up_timeout
         self._post_reboot_verify_timeout = post_reboot_verify_timeout
         self._post_reboot_poll_interval = post_reboot_poll_interval
+        self._flight_settle_timeout = flight_settle_timeout
+        self._flight_poll_interval = flight_poll_interval
         runner.register(JOB_IMPORT, self._import_job)
         runner.register(JOB_IMPORT_CLOUD, self._import_cloud_job)
         runner.register(JOB_INSTALL, self._install_job)
@@ -671,12 +685,14 @@ class PatchingService:
         *,
         confirmed: bool,
         verify_first: bool = True,
+        flight_checks: Sequence[FlightCheck | str] = (),
         credentials: CredentialBundle | None = None,
         triggered_by: str | None = None,
     ) -> JobRecord:
         """Enqueue verify+install of an imported package. ``confirmed`` must be
         True — installs can reboot a management server; the UI collects an
-        explicit operator confirmation, never a default."""
+        explicit operator confirmation, never a default. ``flight_checks``
+        are run before and after, and compared (see flight_ops.py)."""
         if not confirmed:
             raise JobError(
                 "install requires explicit confirmation — it may reboot the management server"
@@ -690,7 +706,11 @@ class PatchingService:
             host,
             JOB_INSTALL,
             store=self._store,
-            params={"package_id": package_id, "verify_first": verify_first},
+            params={
+                "package_id": package_id,
+                "verify_first": verify_first,
+                "flight_checks": checks_for_host(flight_checks, host),
+            },
             credentials=credentials,
             triggered_by=triggered_by,
             require_expert=True,  # install-log capture (cat) is bash-native
@@ -1073,6 +1093,7 @@ class PatchingService:
                 if output:
                     ctx.log(f"installer verify output:\n{output}")
                 ctx.log("verify passed")
+            baseline = pre_flight(client, job_checks(ctx.job), ctx)
             # Read before installing so a reboot afterwards can be proven, not
             # inferred from the host dropping off the network for a moment.
             boot_id_before = _read_boot_id(client)
@@ -1124,6 +1145,7 @@ class PatchingService:
                 self._capture_install_log(connector, host, creds, log_path, ctx)
             ctx.log("confirmed: package is installed")
             self.refresh_in_job(ctx, host.name, creds)
+            self._post_flight(connector, host, creds, baseline, ctx)
             return
 
         # Installed is reported BEFORE CPUSE reboots the host, so it is not
@@ -1144,6 +1166,23 @@ class PatchingService:
                 self._capture_install_log(connector, host, creds, log_path, ctx)
 
         self.refresh_in_job(ctx, host.name, creds)
+        self._post_flight(connector, host, creds, baseline, ctx)
+
+    def _post_flight(
+        self,
+        connector: HostConnector,
+        host: Host,
+        creds: CredentialBundle | None,
+        baseline: Baseline,
+        ctx: JobContext,
+    ) -> None:
+        post_flight(
+            lambda: connector.connect(host, creds),
+            baseline,
+            ctx,
+            settle_timeout=self._flight_settle_timeout,
+            poll_interval=self._flight_poll_interval,
+        )
 
     def _confirm_installed_after_reboot(
         self,

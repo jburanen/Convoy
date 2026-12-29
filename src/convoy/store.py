@@ -38,6 +38,10 @@ class JobStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
     SUCCEEDED = "succeeded"
+    # The operation itself succeeded, but a selected post-flight check doesn't
+    # match its pre-flight output; ``error`` holds the note asking the operator
+    # to review. Shown as "succeeded (!)".
+    SUCCEEDED_WARN = "succeeded_warn"
     FAILED = "failed"
     CANCELLED = "cancelled"
     # Was RUNNING when the process died (container restart mid-install).
@@ -175,6 +179,10 @@ class EnvironmentRow(BaseModel):
     # reported, 2026-07-22) — this just pre-checks the box, it never skips
     # verify on its own.
     skip_verify_by_default: bool = False
+    # UI default for the install dialog's pre-/post-flight checks
+    # (flightcheck.FlightCheck values), saved from that dialog. Like
+    # skip_verify_by_default it only pre-checks boxes.
+    flight_checks_default: list[str] = Field(default_factory=list)
 
 
 class EnvHostRow(BaseModel):
@@ -675,6 +683,11 @@ _MIGRATIONS: tuple[str, ...] = (
     UPDATE jobs SET kind = 'prov.apirepair' WHERE kind = 'prov.repair_api_access';
     UPDATE jobs SET kind = 'prov.s1c' WHERE kind = 'prov.connect_s1c';
     """,
+    # v36: which pre-/post-flight checks the install dialog pre-selects in an
+    # environment, as a JSON list of flightcheck.FlightCheck values.
+    """
+    ALTER TABLE environments ADD COLUMN flight_checks_default TEXT NOT NULL DEFAULT '[]';
+    """,
 )
 
 
@@ -926,6 +939,16 @@ class Store:
             )
         return cur.rowcount > 0
 
+    def set_environment_flight_checks_default(self, name: str, checks: list[str]) -> bool:
+        """Set which pre-/post-flight checks the install dialog pre-selects in
+        this environment. Returns False if unknown."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE environments SET flight_checks_default = ? WHERE name = ?",
+                (json.dumps(checks), name),
+            )
+        return cur.rowcount > 0
+
     def reorder_environments(self, names: list[str]) -> bool:
         """Set the listing order to ``names``, which must be exactly the
         existing environments, each once. Returns False (and changes nothing)
@@ -957,7 +980,7 @@ class Store:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT created_at, credential_storage_enabled, is_mds, api_only,"
-                " skip_verify_by_default, sort_order"
+                " skip_verify_by_default, flight_checks_default, sort_order"
                 " FROM environments WHERE name = ?",
                 (old,),
             ).fetchone()
@@ -966,8 +989,8 @@ class Store:
             conn.execute(
                 "INSERT INTO environments"
                 " (name, created_at, credential_storage_enabled, is_mds, api_only,"
-                " skip_verify_by_default, sort_order)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                " skip_verify_by_default, flight_checks_default, sort_order)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     new,
                     row["created_at"],
@@ -975,6 +998,7 @@ class Store:
                     row["is_mds"],
                     row["api_only"],
                     row["skip_verify_by_default"],
+                    row["flight_checks_default"],
                     row["sort_order"],  # a rename keeps its place in the list
                 ),
             )
@@ -1693,6 +1717,7 @@ def _environment_from_row(row: sqlite3.Row) -> EnvironmentRow:
         is_mds=bool(row["is_mds"]),
         api_only=bool(row["api_only"]),
         skip_verify_by_default=bool(row["skip_verify_by_default"]),
+        flight_checks_default=json.loads(row["flight_checks_default"]),
     )
 
 

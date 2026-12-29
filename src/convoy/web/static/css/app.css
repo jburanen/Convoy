@@ -926,6 +926,27 @@ button.link-btn.fw-name-link {
 }
 .confirm-subject.hidden { display: none; }
 #confirm-modal.danger #confirm-modal-message { color: var(--warn); }
+/* Pre-/post-flight choices, shown on install confirmations only. */
+.flight-checks {
+  margin: 0 0 1.1rem;
+  padding: 0.5rem 0.75rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.flight-checks.hidden { display: none; }
+.flight-checks legend { padding: 0 0.3rem; font-size: 0.86rem; font-weight: 600; }
+.flight-checks p.hint { margin: 0 0 0.5rem; }
+.flight-checks label {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.15rem 0;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+.flight-checks label.hidden { display: none; }
+.flight-checks p.flight-note { margin: 0.5rem 0 0; font-size: 0.8rem; }
+.flight-checks button { margin-top: 0.6rem; }
 
 /* ---- toasts (toast() in app.js) ----
    Non-blocking replacement for alert(): stacked bottom-right, above every

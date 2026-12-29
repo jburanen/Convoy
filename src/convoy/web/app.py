@@ -58,6 +58,7 @@ from ..errors import (
     StoreError,
     TransportError,
 )
+from ..flightcheck import FlightCheck, checks_for_role
 from ..jobs import JobRunner
 from ..packages import PackageStore, check_filename
 from ..release_check import ReleaseChecker
@@ -270,6 +271,8 @@ class InstallRequest(OperationCredentials):
     package_id: str  # CPUSE identifier as shown by detect
     confirmed: bool = False  # UI must send True after an explicit operator confirm
     verify_first: bool = True
+    # Compared before and after the install (flightcheck.py); [] = none.
+    flight_checks: list[FlightCheck] = Field(default_factory=list)
 
 
 class UninstallRequest(OperationCredentials):
@@ -400,6 +403,10 @@ class Smart1CloudConnectIn(BaseModel):
 
 class SkipVerifyDefaultIn(BaseModel):
     skip_verify_by_default: bool
+
+
+class FlightChecksDefaultIn(BaseModel):
+    flight_checks: list[FlightCheck]
 
 
 class EnvServerIn(BaseModel):
@@ -1195,9 +1202,7 @@ def _register_routes(app: FastAPI) -> None:
     def environments(request: Request) -> list[dict[str, Any]]:
         service = _service(request)
         store: Store = request.app.state.store
-        skip_verify_by_default = {
-            row.name: row.skip_verify_by_default for row in store.list_environments()
-        }
+        rows = {row.name: row for row in store.list_environments()}
         return [
             {
                 "name": env,
@@ -1207,7 +1212,8 @@ def _register_routes(app: FastAPI) -> None:
                 .credential_storage_enabled,
                 "is_mds": _registry(request).get(env).is_mds,
                 "api_only": _registry(request).get(env).api_only,
-                "skip_verify_by_default": skip_verify_by_default.get(env, False),
+                "skip_verify_by_default": env in rows and rows[env].skip_verify_by_default,
+                "flight_checks_default": rows[env].flight_checks_default if env in rows else [],
             }
             for env in _registry(request).names()
         ]
@@ -1318,6 +1324,18 @@ def _register_routes(app: FastAPI) -> None:
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
         return {"skip_verify_by_default": body.skip_verify_by_default}
+
+    @app.post("/api/environments/{env}/flight-checks-default")
+    def set_flight_checks_default(
+        env: str, body: FlightChecksDefaultIn, request: Request
+    ) -> dict[str, list[str]]:
+        """Set which pre-/post-flight checks the install dialog pre-selects in
+        this environment ("Save as environment default" there). Purely a UI default."""
+        try:
+            saved = _envmgr(request).set_flight_checks_default(env, body.flight_checks)
+        except OrchestratorError as exc:
+            raise _map_error(exc) from exc
+        return {"flight_checks": saved}
 
     @app.get("/api/environments/{env}/servers")
     def env_servers(env: str, request: Request) -> list[dict[str, Any]]:
@@ -1705,6 +1723,7 @@ def _register_routes(app: FastAPI) -> None:
                         "name": h.name,
                         "address": h.address,
                         "role": h.role.value,
+                        "flight_checks": checks_for_role(h.role),
                         "ssh_user": h.ssh_user,
                         "credential_set": service.assigned_credential(env, h.name),
                         "version": cached.version if cached else None,
@@ -1813,6 +1832,7 @@ def _register_routes(app: FastAPI) -> None:
                 body.package_id,
                 confirmed=body.confirmed,
                 verify_first=body.verify_first,
+                flight_checks=body.flight_checks,
                 credentials=_build_credentials(body.credentials, name, env),
                 triggered_by=_current_user(request),
             )
@@ -1893,6 +1913,7 @@ def _register_routes(app: FastAPI) -> None:
                         "name": h.name,
                         "address": h.address,
                         "role": h.role.value,
+                        "flight_checks": checks_for_role(h.role),
                         "ssh_user": h.ssh_user,
                         "credential_set": service.assigned_credential(env, h.name),
                         "version": cached.version if cached else None,
@@ -2170,6 +2191,7 @@ def _register_routes(app: FastAPI) -> None:
                     name,
                     body.package_id,
                     confirmed=body.confirmed,
+                    flight_checks=body.flight_checks,
                     credentials=_build_credentials(body.credentials, name, env),
                     triggered_by=_current_user(request),
                 )
@@ -2179,6 +2201,7 @@ def _register_routes(app: FastAPI) -> None:
                 body.package_id,
                 confirmed=body.confirmed,
                 verify_first=body.verify_first,
+                flight_checks=body.flight_checks,
                 credentials=_build_credentials(body.credentials, name, env),
                 triggered_by=_current_user(request),
             )

@@ -1043,3 +1043,26 @@ def test_builds_refuse_to_confirm_on_too_little_overlap() -> None:
     """A one- or two-digit overlap is not evidence of anything."""
     assert not builds_match("996004936", "36")
     assert not builds_match("996004936", "6")
+
+
+@pytest.mark.parametrize(
+    ("after", "status"),
+    [("NAT-T  5", JobStatus.SUCCEEDED), ("NAT-T  4", JobStatus.SUCCEEDED_WARN)],
+)
+def test_spark_install_compares_flight_checks(
+    service: SparkPatchingService,
+    store: Store,
+    transport: FakeTransport,
+    after: str,
+    status: JobStatus,
+) -> None:
+    before = "(5) Site-to-Site tunnels are up:\nIPSEC  0\nNAT-T  5"
+    transport.responses["vpn tu tlist"] = [before, before.replace("NAT-T  5", after)]
+    service._flight_settle_timeout = 0
+    job = service.submit_install(
+        "default", "spark-01", IMG, confirmed=True, flight_checks=["vpn_tunnels"]
+    )
+    _run(service)
+    finished = store.get_job(job.id)
+    assert finished.status is status, finished.error
+    assert sum("vpn tu tlist" in c for c in transport.commands) == 2
