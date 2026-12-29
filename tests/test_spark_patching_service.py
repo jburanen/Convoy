@@ -25,6 +25,7 @@ from convoy.services.spark_patching import (
     builds_match,
     parse_fw_ver,
     read_fw_ver,
+    summarize_upgrade_output,
 )
 from convoy.store import JobStatus, Store
 from convoy.transport.ssh import CommandResult, GaiaShell
@@ -605,6 +606,44 @@ def test_install_fails_on_stale_mount(
     assert finished.error is not None
     assert "already mounted" in finished.error or "mke2fs" in finished.error
     assert "stale mount" in finished.error
+
+
+def test_summarize_upgrade_output_keeps_only_done_and_copy_lines() -> None:
+    output = (
+        "2026-Dec-21-13:18:00 - Running Connectivity Validations.\n"
+        "/pfrm2.0/bin/upgrade_revert_image.sh: line 579: [: -lt: unary operator expected\n"
+        "45041+0 records in\n"
+        "45041+0 records out\n"
+        "23060992 bytes (22.0MB) copied, 3.512560 seconds, 6.3MB/s\n"
+        "mke2fs 1.44.1 (24-Mar-2018)\n"
+        "Discarding device blocks:   4096/184320             done                            \n"
+        "Creating filesystem with 184320 4k blocks and 46080 inodes\n"
+        "\t32768, 98304, 163840\n"
+        "\n"
+        "Allocating group tables: 0/6\b\b\b   \b\b\bdone                            \n"
+        "Creating journal (4096 blocks): done\n"
+        "Writing superblocks and filesystem accounting information: 0/6   done\n"
+        "yes: Broken pipe\n"
+        '## Error: "unitVer" not defined\n'
+        "rc=-11  line=166"
+    )
+    assert summarize_upgrade_output(output).splitlines() == [
+        "23060992 bytes (22.0MB) copied, 3.512560 seconds, 6.3MB/s",
+        "Discarding device blocks: done",
+        "Allocating group tables: done",
+        "Creating journal (4096 blocks): done",
+        "Writing superblocks and filesystem accounting information: done",
+    ]
+
+
+def test_summarize_upgrade_output_keeps_copy_errors() -> None:
+    error = "dd: writing '/dev/mmcblk1p6': No space left on device"
+    assert summarize_upgrade_output(f"1+0 records in\n{error}") == error
+
+
+def test_summarize_upgrade_output_is_whole_when_nothing_is_recognised() -> None:
+    output = "Image validation failed\nrc=1  line=20"
+    assert summarize_upgrade_output(output) == output
 
 
 def test_install_succeeds_after_channel_closes_on_upgrade(

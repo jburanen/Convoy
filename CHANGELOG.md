@@ -9,6 +9,14 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.6.15
+
+**Spark upgrade output is trimmed to the lines that matter.** The job log now
+shows only the steps the upgrade script reports as `done` and its file-copy
+results or errors, without the script's shell warnings and filesystem details.
+If the output has none of those lines, it is shown in full, since it probably
+explains why the upgrade didn't start.
+
 ## v1.6.14
 
 **CPUSE installs that need a reboot are confirmed after it.** CPUSE reports a

@@ -272,6 +272,26 @@ def builds_match(image_build: str, fw_ver_build: str) -> bool:
     return image_build[-overlap:] == fw_ver_build[-overlap:]
 
 
+# What's worth showing from upgrade_revert_image.sh's output: steps reported as
+# "done", dd's transfer summaries, and cp/dd errors. The rest is shell-script
+# noise and mke2fs detail, present on successful upgrades too.
+_UPGRADE_LINE_RE = re.compile(r"\bdone$|\bbytes\b.*\bcopied\b|^(?:cp|dd): ")
+# mke2fs redraws an "n/m" counter in place (with backspaces) before "done".
+_PROGRESS_COUNTER_RE = re.compile(r":\s*(?:\d+/\d+\s*)+done$")
+
+
+def summarize_upgrade_output(output: str) -> str:
+    """The meaningful lines of upgrade_revert_image.sh's output, for the job
+    log. If none are recognised the script didn't get as far as its normal
+    work, so the output is returned whole: it is probably the error."""
+    kept = []
+    for raw in output.splitlines():
+        line = _PROGRESS_COUNTER_RE.sub(": done", raw.replace("\b", " ").strip())
+        if _UPGRADE_LINE_RE.search(line):
+            kept.append(line)
+    return "\n".join(kept) or output
+
+
 class ExpertCapableTransport(Transport, Protocol):
     """A Transport that can also open a pty-backed interactive shell — what
     the Spark expert-mode commands (bashUser on/off,
@@ -910,7 +930,7 @@ class SparkPatchingService:
             try:
                 output = session.run_expert(upgrade_cmd, timeout=_UPGRADE_TIMEOUT)
                 if output:
-                    ctx.log(f"upgrade command output:\n{output}")
+                    ctx.log(f"upgrade command output:\n{summarize_upgrade_output(output)}")
                 if _STALE_MOUNT_MARKER in output:
                     raise JobError(
                         "mke2fs refused to format the inactive partition — "
