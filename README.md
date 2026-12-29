@@ -150,6 +150,7 @@ These gates define the major version releases - the milestones may change in the
 
 #### Manual Patching (CPUSE)
 ⏫ During firewall discovery, collect all IPs from object topology and offer each as an option for the address to use for patching actions, or manually entered  
+🤞 Implement script that runs pre- and post-flight to collect status of target health (show routes, show bgp peers, vpn tu tlist, etc), compares the output from both runs and warns the admin if there is a difference  
 🤞 Some kind of sledgehammer to swing to release config/job lock from management server and firewalls if a job gets stranded/stuck  
 ✨ Separate firewalls into two panels? Spark and non-Spark  
 🤞 Leverage the firewall family identifier built into Spark filenames to limit choices  
