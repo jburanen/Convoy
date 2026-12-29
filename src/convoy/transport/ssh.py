@@ -403,6 +403,11 @@ class SSHClient:
         filename = posixpath.basename(remote_path) or os.path.basename(local_path)
         try:
             stdin, stdout, _stderr = client.exec_command(f"scp -t {shlex.quote(remote_path)}")
+        except (OSError, paramiko.SSHException) as exc:
+            raise TransportError(
+                f"SCP upload to {self.host.name}:{remote_path} failed: {exc}"
+            ) from exc
+        try:
             _read_scp_ack(stdout, self.host.name)
             stdin.write(f"C0644 {local_size} {filename}\n".encode())
             stdin.flush()
@@ -423,6 +428,11 @@ class SSHClient:
             raise TransportError(
                 f"SCP upload to {self.host.name}:{remote_path} failed: {exc}"
             ) from exc
+        finally:
+            # An upload that stops part-way (a failure, or ``progress`` raising
+            # to cancel) would otherwise leave the remote scp waiting for the
+            # rest of the file, holding it open.
+            stdout.channel.close()
         if rc != 0:
             raise TransportError(
                 f"SCP upload to {self.host.name}:{remote_path} failed: scp exited {rc}"

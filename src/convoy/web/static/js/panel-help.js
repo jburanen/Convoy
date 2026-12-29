@@ -95,7 +95,10 @@ const PANEL_HELP = {
     title: "Management Servers",
     brief:
       "Patched locally via CPUSE — click <strong>Refresh</strong> (or <strong>Refresh " +
-      "all</strong> above) to query live state over SSH.",
+      "all</strong> above) to query live state over SSH. Management servers below are added on " +
+      "the Provisioning tab — Connect to Primary, or added manually. Select one or more servers " +
+      "and then use the package import options below to copy the package in preparation for " +
+      "install.",
     full:
       "CDT does not patch management servers. The detected state shown below (last row " +
       "per server) stays cached until refreshed — automatically when a server is first " +
@@ -116,7 +119,9 @@ const PANEL_HELP = {
     title: "Firewalls",
     brief:
       "Direct CPUSE patching, one host at a time over SSH — best for a small number of " +
-      "standalone firewalls or cluster members.",
+      "standalone firewalls or cluster members. Firewalls below are already manually added or " +
+      "discovered from management. Select one or more firewalls and then use the package import " +
+      "options below to copy the package in preparation for install.",
     full:
       "Firewalls can also be patched from SmartConsole or Web SmartConsole — see " +
       "<a class=\"sk-link\" href=\"https://support.checkpoint.com/results/sk/sk170314\" " +

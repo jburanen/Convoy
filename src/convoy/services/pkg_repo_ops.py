@@ -37,7 +37,7 @@ from ..credentials import CredentialBundle, JobCredentialVault
 from ..deployment_agent import is_da_package
 from ..errors import PackageError, TransportError
 from ..inventory import Host
-from ..jobs import JobContext, JobRunner, JobTimedOut
+from ..jobs import JobCancelled, JobContext, JobRunner, JobTimedOut
 from ..packages import PackageStore
 from ..store import JobRecord, Store
 from ..transport.mgmt_api import ManagementAPIClient
@@ -173,9 +173,13 @@ class PackageRepoService:
                     )
                 else:
                     ctx.log(f"uploading {package} ({local_size} bytes) to {host.name}:{remote_pkg}")
-                    remote_size = transport.put(
-                        str(local_path), remote_pkg, progress=ProgressReporter(ctx, local_size)
-                    )
+                    reporter = ProgressReporter(ctx, local_size, cancellable=True)
+                    try:
+                        remote_size = transport.put(str(local_path), remote_pkg, progress=reporter)
+                    except JobCancelled:
+                        # The handler below removes the partial file.
+                        ctx.log("cancelled during the file copy", level="warning")
+                        raise
                     if remote_size != local_size:
                         raise TransportError(
                             f"size mismatch after upload: local {local_size}, remote {remote_size}"

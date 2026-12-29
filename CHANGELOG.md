@@ -9,6 +9,20 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.7.1
+
+**Patching panel instructions are in one place.** On the Management Servers and
+Firewalls panels, the note on adding and selecting hosts moved from above the
+table into the panel's top paragraph.
+
+**Spark transfers and Upload to Mgmt can be cancelled during the file copy.**
+As with CPUSE imports, the copy now stops within about a second of a cancel
+request, and the partial file is removed from the host. The same cleanup runs
+if a Spark copy fails.
+
+**Fixed: a Spark transfer that failed left `bashUser` on.** If the job turned it
+on, it now turns it back off when the transfer fails or is cancelled, too.
+
 ## v1.7.0
 
 **New: pre- and post-flight checks on installs.** The install confirmation for

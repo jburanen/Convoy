@@ -809,12 +809,6 @@ button.link-btn.fw-name-link {
 }
 #bulk-import-cloud-id, #fw-bulk-import-cloud-id { min-width: 22rem; }
 
-/* The line that ties a panel's import controls to the host table below it
-   (Management Servers and Firewalls both) — its own breathing room on either
-   side so it reads as the divider between the panel's two halves rather than
-   as a caption on one of them. */
-.table-intro { margin: 0.9rem 0 0.6rem; }
-
 /* ---- firewalls-table free-text filter ---- */
 .fw-filter-row {
   position: relative;

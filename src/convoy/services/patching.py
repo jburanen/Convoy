@@ -102,7 +102,7 @@ from ..errors import (
 from ..flightcheck import FlightCheck
 from ..hfconfig import HfConfig, extract_hf_config
 from ..inventory import Host
-from ..jobs import JobCancelled, JobContext, JobRunner, JobTimedOut
+from ..jobs import JobContext, JobRunner, JobTimedOut
 from ..packages import PackageStore
 from ..store import JobRecord, JobStatus, ServerStateRow, Store, utcnow
 from .common import (
@@ -113,6 +113,7 @@ from .common import (
     Transport,
     format_bytes,
     job_run_credentials,
+    partial_copy_cleanup,
     ping_host,
     probe_ssh_port,
     remote_free_bytes,
@@ -782,15 +783,8 @@ class PatchingService:
 
             ctx.log(f"uploading {package} ({local_size} bytes) to {host.name}:{remote_path}")
             reporter = ProgressReporter(ctx, local_size, cancellable=True)
-            try:
+            with partial_copy_cleanup(client, remote_path, ctx):
                 remote_size = client.put(str(local_path), remote_path, progress=reporter)
-            except JobCancelled:
-                ctx.log("cancelled during the file copy", level="warning")
-                self._remove_partial_copy(client, remote_path, ctx)
-                raise
-            except (OrchestratorError, OSError):
-                self._remove_partial_copy(client, remote_path, ctx)
-                raise
             verify_uploaded_file(
                 client,
                 remote_path,
@@ -833,24 +827,6 @@ class PatchingService:
         finally:
             client.close()
         self.refresh_in_job(ctx, host.name, creds)
-
-    @staticmethod
-    def _remove_partial_copy(client: Transport, remote_path: str, ctx: JobContext) -> None:
-        """Best-effort ``rm -f`` of an upload that didn't finish, so a cancelled
-        or broken copy doesn't leave a partial package taking up space on the
-        host. Never raises: the job's outcome is already decided."""
-        try:
-            result = client.run_bash(f"rm -f {shlex.quote(remote_path)}")
-        except (OrchestratorError, OSError) as exc:
-            ctx.log(f"could not remove the partial copy at {remote_path}: {exc}", level="warning")
-            return
-        if result.ok:
-            ctx.log(f"removed the partial copy at {remote_path}")
-        else:
-            detail = result.stderr.strip() or result.stdout.strip()
-            ctx.log(
-                f"could not remove the partial copy at {remote_path}: {detail}", level="warning"
-            )
 
     def _disk_space_report(self, client: Transport, local_size: int) -> list[DiskSpaceCheck]:
         """Measures free space on every required path against ``local_size``

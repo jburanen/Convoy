@@ -8,6 +8,7 @@ import pytest
 
 from convoy.errors import TransportError
 from convoy.inventory import Host, Role
+from convoy.jobs import JobCancelled
 from convoy.transport.ssh import (
     CommandResult,
     SSHClient,
@@ -122,6 +123,10 @@ class _FakeScpChannel:
             def recv_exit_status(_self) -> int:
                 return self.exit_status
 
+            def close(_self) -> None:
+                self.channel_closed = True
+
+        self.channel_closed = False
         self.channel = _Channel()
 
     # -- stdin side --
@@ -170,6 +175,26 @@ def test_put_scp_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     assert channel.written.endswith(b"fake firmware bytes\x00")
     assert channel.closed is True
     assert progressed == [(19, 19)]
+
+
+def test_put_scp_ends_the_remote_scp_when_progress_cancels(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_paramiko_connect(monkeypatch)
+    channel = _FakeScpChannel(acks=[b"\x00", b"\x00"])
+    monkeypatch.setattr(paramiko.SSHClient, "exec_command", _fake_exec_command(channel))
+    local = tmp_path / "spark_firmware.img"
+    local.write_bytes(b"x" * (3 << 20))
+    client = SSHClient(_host(), password="pw")
+    client.connect()
+
+    def cancel(_done: int, _total: int) -> None:
+        raise JobCancelled("job")
+
+    with pytest.raises(JobCancelled):
+        client.put_scp(str(local), "/storage/spark_firmware.img", progress=cancel)
+    assert channel.channel_closed is True
+    assert len(channel.written) < 2 << 20  # stopped after the first chunk
 
 
 def test_put_scp_raises_on_rejection_ack(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -8,10 +8,11 @@ and open a transport via a swappable factory (tests inject fakes).
 
 from __future__ import annotations
 
+import contextlib
 import shlex
 import socket
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any, Protocol
 
 from .. import netcheck
@@ -24,9 +25,9 @@ from ..credentials import (
     JobCredentialVault,
     ensure_ssh_credential,
 )
-from ..errors import CredentialError, InventoryError, TransportError
+from ..errors import CredentialError, InventoryError, OrchestratorError, TransportError
 from ..inventory import FIREWALL_ROLES, MANAGEMENT_PLANE_ROLES, Host, Inventory, Role
-from ..jobs import JobContext, JobRunner
+from ..jobs import JobCancelled, JobContext, JobRunner
 from ..reporting import get_logger
 from ..store import JobRecord, Store, new_id
 from ..transport.ssh import CommandResult, GaiaSession, GaiaShell
@@ -441,6 +442,37 @@ class ProgressReporter:
             # see JobContext.set_status()) without opening the row's log, same
             # mechanism Spark install's "waiting for reboot"/"pinging" already uses.
             self._ctx.set_status(f"uploading: {pct}%")
+
+
+@contextlib.contextmanager
+def partial_copy_cleanup(client: Transport, remote_path: str, ctx: JobContext) -> Iterator[None]:
+    """Wraps an upload to ``remote_path`` (with a cancellable ProgressReporter):
+    if it is cancelled or fails, the partial file is removed from the host
+    before the exception carries on."""
+    try:
+        yield
+    except JobCancelled:
+        ctx.log("cancelled during the file copy", level="warning")
+        _remove_partial_copy(client, remote_path, ctx)
+        raise
+    except (OrchestratorError, OSError):
+        _remove_partial_copy(client, remote_path, ctx)
+        raise
+
+
+def _remove_partial_copy(client: Transport, remote_path: str, ctx: JobContext) -> None:
+    """Best-effort ``rm -f`` of an upload that didn't finish. Never raises: the
+    job's outcome is already decided."""
+    try:
+        result = client.run_bash(f"rm -f {shlex.quote(remote_path)}")
+    except (OrchestratorError, OSError) as exc:
+        ctx.log(f"could not remove the partial copy at {remote_path}: {exc}", level="warning")
+        return
+    if result.ok:
+        ctx.log(f"removed the partial copy at {remote_path}")
+    else:
+        detail = result.stderr.strip() or result.stdout.strip()
+        ctx.log(f"could not remove the partial copy at {remote_path}: {detail}", level="warning")
 
 
 def ping_host(address: str) -> bool | None:

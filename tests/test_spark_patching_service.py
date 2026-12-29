@@ -486,8 +486,8 @@ def test_transfer_fails_on_sha1_mismatch(
     finished = store.get_job(job.id)
     assert finished.status is JobStatus.FAILED
     assert finished.error is not None and "sha1 mismatch" in finished.error
-    # Never reached the disable-bashUser phase — only the enable one ran.
-    assert len(transport.interactive_shells) == 1
+    # bashUser was turned on by this job, so it is turned back off even so.
+    assert "bashUser off" in transport.interactive_shells[-1].sent
     cached = store.get_server_state("default", "spark-01")
     assert cached is None or IMG not in cached.installable
 
@@ -1066,3 +1066,59 @@ def test_spark_install_compares_flight_checks(
     finished = store.get_job(job.id)
     assert finished.status is status, finished.error
     assert sum("vpn tu tlist" in c for c in transport.commands) == 2
+
+
+def _cancel_mid_copy(transport: FakeTransport, store: Store, job_id: str) -> None:
+    real_put = transport.put_scp
+
+    def put_scp(local_path: str, remote_path: str, *, progress=None) -> int:  # type: ignore[no-untyped-def]
+        store.request_cancel(job_id)  # the operator clicks Cancel mid-copy
+        return real_put(local_path, remote_path, progress=progress)
+
+    transport.put_scp = put_scp  # type: ignore[method-assign]
+
+
+def test_transfer_cancelled_mid_copy_cleans_up_the_device(
+    service: SparkPatchingService, store: Store, transport: FakeTransport
+) -> None:
+    # An earlier copy of the same image is on the list; this one overwrites it.
+    service._mark_staged("default", "spark-01", IMG)
+    job = service.submit_transfer("default", "spark-01", IMG)
+    _cancel_mid_copy(transport, store, job.id)
+    _run(service)
+
+    assert store.get_job(job.id).status is JobStatus.CANCELLED
+    assert f"rm -f /storage/{IMG}" in transport.bash_commands
+    assert "bashUser off" in transport.interactive_shells[-1].sent
+    assert store.get_server_state("default", "spark-01").installable == []
+    messages = " | ".join(e.message for e in store.events(job.id))
+    assert "cancelled during the file copy" in messages
+    assert "removed the partial copy" in messages
+
+
+def test_cancelled_transfer_leaves_bash_user_on_if_it_was_already(
+    service: SparkPatchingService, store: Store, transport: FakeTransport
+) -> None:
+    transport.expert_already_expert = True
+    job = service.submit_transfer("default", "spark-01", IMG)
+    _cancel_mid_copy(transport, store, job.id)
+    _run(service)
+    assert store.get_job(job.id).status is JobStatus.CANCELLED
+    assert not any("bashUser off" in shell.sent for shell in transport.interactive_shells)
+
+
+def test_failed_transfer_reports_its_own_error_when_bash_user_cannot_be_restored(
+    service: SparkPatchingService, store: Store, transport: FakeTransport
+) -> None:
+    def put_scp(local_path: str, remote_path: str, *, progress=None) -> int:  # type: ignore[no-untyped-def]
+        transport.expert_drop_on = "bashUser off"
+        raise TransportError("SCP upload failed: connection reset")
+
+    transport.put_scp = put_scp  # type: ignore[method-assign]
+    job = service.submit_transfer("default", "spark-01", IMG)
+    _run(service)
+    finished = store.get_job(job.id)
+    assert finished.status is JobStatus.FAILED
+    assert "connection reset" in (finished.error or "")
+    assert f"rm -f /storage/{IMG}" in transport.bash_commands
+    assert any("could not turn bashUser back off" in e.message for e in store.events(job.id))

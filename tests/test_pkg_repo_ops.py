@@ -263,3 +263,25 @@ def test_submit_push_to_repo_refuses_deployment_agent_packages(
     with pytest.raises(PackageError, match="Deployment Agent"):
         service.submit_push_to_repo("default", agent)
     assert store.list_jobs() == []
+
+
+def test_push_cancelled_mid_copy_removes_the_partial_file(
+    store: Store, tmp_path: Path, transport: FakeTransport
+) -> None:
+    repo_client = _FakeRepoClient()
+    service = _service(store, tmp_path, transport, repo_client)
+    job = service.submit_push_to_repo("default", PKG)
+    real_put = transport.put
+
+    def put(local_path: str, remote_path: str, *, progress=None) -> int:  # type: ignore[no-untyped-def]
+        store.request_cancel(job.id)  # the operator clicks Cancel mid-copy
+        return real_put(local_path, remote_path, progress=progress)
+
+    transport.put = put  # type: ignore[method-assign]
+    _run(service)
+
+    assert store.get_job(job.id).status == JobStatus.CANCELLED
+    assert f"rm -f /var/log/upload/{PKG}" in transport.bash_commands
+    assert repo_client.add_calls == []
+    messages = [e.message for e in store.events(job.id)]
+    assert "cancelled during the file copy" in messages

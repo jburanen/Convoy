@@ -49,7 +49,7 @@ Supporting features, all in the UI:
 - **Deployment Agent upgrade.** Update the CPUSE Deployment Agent on a Gaia host from a stored `DeploymentAgent_*.tgz` (sk92449's offline procedure), or have it update itself from Check Point's cloud. Downgrades are refused and the new build is confirmed; Spark is not applicable.
 - **Host state and reachability.** Each host's version, JHF, agent build, packages and cluster role are cached and refreshed on demand and after every job that touches the host. Every refresh also pings the host from Convoy and flags a host that answers SSH but not ping.
 - **Pre- and post-flight checks.** Optionally run the health commands that suit the host (`fw stat`, `show bgp peers`, `vpn tu tlist`, `show route`, and for management servers `mdsstat`, `cpstat mg` or `cpstat cpsemd`) before and after a CPUSE or Spark install. If the results differ, the job ends as "succeeded (!)" with both outputs in its log. The selection can be saved as each environment's default.
-- **Background jobs.** Every import/install/CDT action runs as a persisted job with a live progress log, cancellation (an import can be cancelled mid-copy, and the partial file is removed), and restart recovery. Job logs can be copied or downloaded.
+- **Background jobs.** Every import/install/CDT action runs as a persisted job with a live progress log, cancellation (a package import, Spark transfer or Upload to Mgmt can be cancelled mid-copy, and the partial file is removed), and restart recovery. Job logs can be copied or downloaded.
 
 ## 🚀 Run it (Docker Compose)
 
@@ -162,7 +162,6 @@ These gates define the major version releases - the milestones may change in the
 #### Jobs
 🤞 Add syslog output  
 🤞 Use ICMP ping for job status monitoring where the host answers it (e.g. the Spark and reboot-required CPUSE install reboot waits, which currently probe the SSH port over TCP), now that each refresh records whether ping works  
-🤞 Allow Spark image transfers (spark.scp) and Upload to Mgmt (pkgs.push) to be cancelled mid-copy with the partial file cleaned up, as CPUSE imports now are  
 ⏫ Job status notification - method(s) tbd  
 
 Shipped fixes are documented in [CHANGELOG.md](CHANGELOG.md) — an item closed here moves into that file under the version that resolves it.  

@@ -73,6 +73,7 @@ from ..credentials import CredentialBundle, CredentialKind, JobCredentialVault
 from ..errors import (
     ExpertModeError,
     JobError,
+    OrchestratorError,
     PreCheckError,
     TransportError,
     TransportTimeoutError,
@@ -97,6 +98,7 @@ from .common import (
     Transport,
     format_bytes,
     job_run_credentials,
+    partial_copy_cleanup,
     ping_host,
     probe_ssh_port,
     remote_free_bytes,
@@ -644,9 +646,16 @@ class SparkPatchingService:
 
         self._check_storage_space(connector, host, bundle, local_size, ctx)
         turned_on_here = self._enable_bash_user(connector, host, bundle, expert_password, ctx)
-        self._transfer_image(
-            connector, host, bundle, local_path, local_size, expected_sha1, remote_path, ctx
-        )
+        try:
+            self._transfer_image(
+                connector, host, bundle, local_path, local_size, expected_sha1, remote_path, ctx
+            )
+        except Exception:
+            # Cancelled or failed: shell/SCP access this job opened must not
+            # outlive it. The original exception stays the job's outcome.
+            if turned_on_here:
+                self._try_disable_bash_user(connector, host, bundle, expert_password, ctx)
+            raise
         if turned_on_here:
             # Restore the device to its normal (bashUser off) state now rather
             # than leaving SCP/shell access enabled until whenever install
@@ -816,8 +825,15 @@ class SparkPatchingService:
         try:
             filename = posixpath.basename(remote_path)
             ctx.log(f"uploading {filename} ({local_size} bytes) to {host.name}:{remote_path}")
-            reporter = ProgressReporter(ctx, local_size)
-            remote_size = client.put_scp(str(local_path), remote_path, progress=reporter)
+            reporter = ProgressReporter(ctx, local_size, cancellable=True)
+            try:
+                with partial_copy_cleanup(client, remote_path, ctx):
+                    remote_size = client.put_scp(str(local_path), remote_path, progress=reporter)
+            except Exception:
+                # The copy overwrites any earlier one of the same image, so
+                # that isn't there to install any more either.
+                self._unmark_staged(ctx.job.environment, host.name, filename)
+                raise
             verify_uploaded_file(
                 client,
                 remote_path,
@@ -853,6 +869,25 @@ class SparkPatchingService:
                 _safe_close(shell)
         finally:
             _safe_close(client)
+
+    def _try_disable_bash_user(
+        self,
+        connector: HostConnector,
+        host: Host,
+        bundle: CredentialBundle,
+        expert_password: str,
+        ctx: JobContext,
+    ) -> None:
+        """``_disable_bash_user`` after a transfer that didn't complete, where
+        a failure must be reported but not replace the job's own outcome."""
+        try:
+            self._disable_bash_user(connector, host, bundle, expert_password, ctx)
+        except (OrchestratorError, OSError) as exc:
+            ctx.log(
+                f"could not turn bashUser back off on {host.name}; run `bashUser off` "
+                f"there in expert mode: {exc}",
+                level="error",
+            )
 
     # -- install --------------------------------------------------------------------
 
