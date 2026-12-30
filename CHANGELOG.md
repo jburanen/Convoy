@@ -9,6 +9,12 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.7.2
+
+**Fixed: `show route` checks reported a mismatch when only route timers changed.**
+Some gateways print `active age` rather than `age`, which was compared as part
+of the route. It is now ignored, as cost and age already were.
+
 ## v1.7.1
 
 **Patching panel instructions are in one place.** On the Management Servers and

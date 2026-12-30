@@ -163,6 +163,25 @@ def test_real_changes_are_reported(check: FlightCheck, output: str, old: str, ne
     assert result.missing or result.added
 
 
+def test_route_active_age_is_ignored() -> None:
+    before = """\
+Codes: C - Connected, S - Static, R - RIP, B - BGP (D - Default),
+
+S               0.0.0.0/0           via 192.0.2.158, WAN, cost 0, active age 727858
+B               10.10.0.0/24        via 198.51.100.7, vpnt3, cost None, active age 177049
+                                        example-peer
+"""
+    after = before.replace("active age 727858", "active age 465").replace(
+        "active age 177049", "active age 336"
+    )
+    assert snapshot(FlightCheck.ROUTES, before).facts == (
+        "S 0.0.0.0/0 via 192.0.2.158, WAN",
+        "B 10.10.0.0/24 via 198.51.100.7, vpnt3",
+    )
+    assert _matches(FlightCheck.ROUTES, before, after)
+    assert not _matches(FlightCheck.ROUTES, before, after.replace("vpnt3", "vpnt4"))
+
+
 def test_bgp_peer_order_and_flags_are_ignored() -> None:
     lines = BGP.splitlines()
     swapped = "\n".join([*lines[:3], "R " + lines[4], "*" + lines[3]])
