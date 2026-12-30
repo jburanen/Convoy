@@ -240,9 +240,10 @@ _ROUTE_LEGEND_RE = re.compile(r"^\s*(?:Codes:|[A-Za-z]{1,2} - )")
 
 
 def _route_hop(text: str) -> str:
-    """The third column without its cost and age."""
+    """The third column without its cost and age ("active age" on some hosts)."""
     parts = [part.strip() for part in text.split(",")]
-    return ", ".join(p for p in parts if p and not re.match(r"(?:cost|age)\b", p))
+    volatile = re.compile(r"(?:cost|(?:active\s+)?age)\b")
+    return ", ".join(p for p in parts if p and not volatile.match(p))
 
 
 def _parse_routes(output: str) -> list[str] | None:
