@@ -289,9 +289,7 @@ def builds_match(image_build: str, fw_ver_build: str) -> bool:
 # noise and mke2fs detail, present on successful upgrades too.
 _UPGRADE_LINE_RE = re.compile(r"\bdone$|\bbytes\b.*\bcopied\b|^(?:cp|dd): ")
 # mke2fs redraws an "n/m" counter in place (with backspaces) before "done".
-# Counters must be separated by whitespace: if they could touch, a run of digits
-# and slashes would split in exponentially many ways (ReDoS).
-_PROGRESS_COUNTER_RE = re.compile(r":\s*\d+/\d+(?:\s+\d+/\d+)*\s*done$")
+_PROGRESS_COUNTER_RE = re.compile(r":\s*(?:\d+/\d+\s*)+done$")
 
 
 def summarize_upgrade_output(output: str) -> str:

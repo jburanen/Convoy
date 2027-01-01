@@ -227,7 +227,7 @@ def _is_imported_now(cpuse: CPUSE, package_filename: str, hf_config: HfConfig | 
     return False
 
 
-def filename_matches_display_name(filename: str, display_name: str) -> bool:
+def _filename_matches_display_name(filename: str, display_name: str) -> bool:
     """Does ``filename`` (a package file this tool uploaded) name the same
     package CPUSE is listing as ``display_name``? Same two tests
     ``_package_is_imported`` uses in the other direction — filename stem, then
@@ -356,7 +356,7 @@ def resolve_cpuse_handle(package_id: str, candidates: Sequence[str]) -> str:
     if not any(ch.isspace() for ch in package_id):
         return package_id
     for filename in candidates:
-        if filename_matches_display_name(filename, package_id):
+        if _filename_matches_display_name(filename, package_id):
             return filename
     first = package_id.split()[0]
     raise CPUSEError(

@@ -18,7 +18,6 @@ htmlcov
 dist
 build
 tests
-integrations
 # examples/ IS shipped: the image seeds /data/config.yaml from it on first
 # run (docker-entrypoint.sh). Only *.example.* templates live there.
 data

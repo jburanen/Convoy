@@ -178,7 +178,7 @@ class JobRunner:
         job = JobRecord(**fields)
         conflict = self._store.insert_job_unless_conflict(job)
         if conflict is not None:
-            raise JobConflictError(conflict_message(*conflict))
+            raise JobConflictError(_conflict_message(*conflict))
         self._notify()
         logger.info(
             "job submitted", job_id=job.id, kind=kind, target=target, environment=environment
@@ -301,7 +301,7 @@ class JobRunner:
                     logger.warning("job finalizer failed", job_id=job.id, error=str(exc))
 
 
-def conflict_message(blocker: JobRecord, lock: Lock) -> str:
+def _conflict_message(blocker: JobRecord, lock: Lock) -> str:
     status = blocker.status.value
     kind, _, rest = lock.key.partition(":")
     if kind == "host":
