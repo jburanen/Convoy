@@ -59,6 +59,7 @@
     <div id="header-right">
       <div id="session-row" class="hidden">
         <button id="session-user" class="link-btn"></button>
+        <button id="api-tokens-btn" class="small secondary">API tokens</button>
         <button id="logout-btn" class="small secondary">Log out</button>
       </div>
     </div>
@@ -538,6 +539,46 @@
         <button type="button" id="user-settings-cancel" class="secondary">Cancel</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- ============ API tokens modal (opened from the header) =================== -->
+<!-- Tokens for the automation API (/api/v1, web/api_v1.py). A new token is shown
+     once, in #api-token-new, and cleared from the page when the modal closes. -->
+<div id="api-tokens-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="api-tokens-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="api-tokens-title">API tokens</h2>
+      <button id="api-tokens-close" class="small" title="Close">✕</button>
+    </div>
+    <p class="hint">
+      For other systems that run deployments through Convoy, such as the Majakka
+      plugin. <strong>Read</strong> sees hosts, packages and jobs.
+      <strong>Deploy</strong> can also import and install on every host whose
+      credentials Convoy stores. No token can change environments or credentials.
+    </p>
+    <table id="api-tokens-table">
+      <thead><tr><th>Name</th><th>Scope</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
+      <tbody><!-- tpl-api-token-row instances --></tbody>
+    </table>
+    <form id="api-token-form">
+      <label>Name<input type="text" id="api-token-name" maxlength="40" placeholder="majakka" required></label>
+      <label>Scope<select id="api-token-scope">
+        <option value="read">Read</option>
+        <option value="deploy">Deploy</option>
+      </select></label>
+      <label>Expires<select id="api-token-expires">
+        <option value="90">In 90 days</option>
+        <option value="365" selected>In a year</option>
+        <option value="">Never</option>
+      </select></label>
+      <button type="submit">Create token</button>
+    </form>
+    <p id="api-tokens-error" class="login-error hidden" role="alert"></p>
+    <div id="api-token-new" class="hidden">
+      <p>Copy this token now. It is not shown again.</p>
+      <input type="text" id="api-token-value" readonly aria-label="New API token">
+    </div>
   </div>
 </div>
 
@@ -1565,6 +1606,17 @@
 
 <!-- CDT candidate row: the action buttons live here; the data <td>s are created
      by app.js because the CSV column set varies across CDT versions. -->
+<template id="tpl-api-token-row">
+  <tr>
+    <td class="tok-name"></td>
+    <td class="tok-scope"></td>
+    <td class="tok-created"></td>
+    <td class="tok-expires"></td>
+    <td class="tok-used"></td>
+    <td><button type="button" class="tok-revoke small danger">Revoke</button></td>
+  </tr>
+</template>
+
 <template id="tpl-cdt-row">
   <tr class="cdt-row">
     <td class="cdt-row-actions">

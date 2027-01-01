@@ -1427,6 +1427,10 @@ button.link-btn.fw-name-link {
   color: var(--muted);
 }
 #session-row.hidden { display: none; }
+#api-tokens-modal .modal-card { width: min(760px, 100%); }
+#api-token-form { align-items: flex-end; margin-top: 1rem; }
+#api-token-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
+#api-token-value { width: 100%; font-family: monospace; }
 /* LDAP passwords are directory-managed — the username isn't clickable there, so
    it reads as plain text instead of the basic-auth link-btn look. */
 #session-user.static {
