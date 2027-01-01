@@ -296,6 +296,20 @@ class SessionRow(BaseModel):
     last_seen_at: datetime = Field(default_factory=utcnow)
 
 
+class ApiTokenRow(BaseModel):
+    """A bearer token for ``/api/v1`` (web/api_tokens.py). Like a session, only
+    the SHA-256 of the token is stored."""
+
+    id: str = Field(default_factory=new_id)
+    name: str  # operator-chosen label, unique; jobs it starts run as "api:<name>"
+    token_hash: str
+    scope: str  # web.api_tokens.TokenScope value
+    created_by: str
+    created_at: datetime = Field(default_factory=utcnow)
+    expires_at: datetime | None = None  # None: until revoked
+    last_used_at: datetime | None = None
+
+
 # Append-only: each entry is one schema version, applied in order. Never edit an
 # entry that has shipped — add a new one.
 _MIGRATIONS: tuple[str, ...] = (
@@ -687,6 +701,20 @@ _MIGRATIONS: tuple[str, ...] = (
     # environment, as a JSON list of flightcheck.FlightCheck values.
     """
     ALTER TABLE environments ADD COLUMN flight_checks_default TEXT NOT NULL DEFAULT '[]';
+    """,
+    # v37: bearer tokens for the automation API (/api/v1). Hash only, as for
+    # sessions: a leaked database must not grant access.
+    """
+    CREATE TABLE api_tokens (
+        id           TEXT PRIMARY KEY,
+        name         TEXT NOT NULL UNIQUE,
+        token_hash   TEXT NOT NULL UNIQUE,
+        scope        TEXT NOT NULL,
+        created_by   TEXT NOT NULL,
+        created_at   TEXT NOT NULL,
+        expires_at   TEXT,
+        last_used_at TEXT
+    );
     """,
 )
 
@@ -1626,6 +1654,51 @@ class Store:
             cur = conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
         return cur.rowcount
 
+    # -- API tokens (see web/api_tokens.py) ---------------------------------------
+
+    def insert_api_token(self, rec: ApiTokenRow) -> None:
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO api_tokens (id, name, token_hash, scope, created_by,"
+                    " created_at, expires_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        rec.id,
+                        rec.name,
+                        rec.token_hash,
+                        rec.scope,
+                        rec.created_by,
+                        rec.created_at.isoformat(),
+                        _iso(rec.expires_at),
+                        _iso(rec.last_used_at),
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise StoreError(f"an API token named {rec.name!r} already exists") from exc
+
+    def get_api_token(self, token_hash: str) -> ApiTokenRow | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM api_tokens WHERE token_hash = ?", (token_hash,)
+            ).fetchone()
+        return None if row is None else _api_token_from_row(row)
+
+    def list_api_tokens(self) -> list[ApiTokenRow]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM api_tokens ORDER BY name").fetchall()
+        return [_api_token_from_row(r) for r in rows]
+
+    def touch_api_token(self, token_id: str, now: datetime) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (now.isoformat(), token_id)
+            )
+
+    def delete_api_token(self, token_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM api_tokens WHERE id = ?", (token_id,))
+        return cur.rowcount > 0
+
     # -- login throttling (see web/auth.py's LoginThrottle) ---------------------
 
     def get_login_attempts(self, scope: str) -> tuple[int, datetime] | None:
@@ -1728,6 +1801,19 @@ def _session_from_row(row: sqlite3.Row) -> SessionRow:
         display_name=row["display_name"],
         created_at=datetime.fromisoformat(row["created_at"]),
         last_seen_at=datetime.fromisoformat(row["last_seen_at"]),
+    )
+
+
+def _api_token_from_row(row: sqlite3.Row) -> ApiTokenRow:
+    return ApiTokenRow(
+        id=row["id"],
+        name=row["name"],
+        token_hash=row["token_hash"],
+        scope=row["scope"],
+        created_by=row["created_by"],
+        created_at=datetime.fromisoformat(row["created_at"]),
+        expires_at=_dt(row["expires_at"]),
+        last_used_at=_dt(row["last_used_at"]),
     )
 
 

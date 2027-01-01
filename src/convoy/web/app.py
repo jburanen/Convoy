@@ -64,6 +64,7 @@ from ..packages import PackageStore, check_filename
 from ..release_check import ReleaseChecker
 from ..reporting import configure_logging, get_logger, resolve_log_level
 from ..services.api_access import ApiAccessService
+from ..services.automation import AutomationService
 from ..services.cdt_ops import CDTService
 from ..services.common import ClientFactory, EnvironmentRegistry
 from ..services.connect_primary import PrimaryConnectService
@@ -88,8 +89,18 @@ from ..services.provisioning import (
 from ..services.s1c import Smart1CloudService
 from ..services.spark_patching import SparkPatchingService
 from ..services.state_refresh import StateRefreshService
-from ..store import JobEvent, JobRecord, JobStatus, PackageRecord, Store, utcnow
+from ..store import (
+    ApiTokenRow,
+    JobEvent,
+    JobRecord,
+    JobStatus,
+    PackageRecord,
+    Store,
+    utcnow,
+)
 from ..transport.ssh import forget_host_key, set_known_hosts_path
+from .api_tokens import ApiTokenManager, TokenScope
+from .api_v1 import API_PREFIX, build_router
 from .auth import (
     ALLOW_NO_AUTH_ENV,
     BASIC_AUTH_DISABLE_ENV,
@@ -336,6 +347,12 @@ class CandidatesIn(OperationCredentials):
 
 class CredentialStorageIn(BaseModel):
     enabled: bool
+
+
+class ApiTokenIn(BaseModel):
+    name: str
+    scope: TokenScope = TokenScope.READ
+    expires_days: int | None = Field(default=None, ge=1, le=3650)  # None: until revoked
 
 
 class LoginIn(BaseModel):
@@ -748,6 +765,10 @@ def create_app(
         set_known_hosts_path(known_hosts)
         logger.info("ssh host-key pinning enabled", known_hosts=str(known_hosts))
 
+        app.state.api_tokens = ApiTokenManager(store)
+        app.state.automation = AutomationService(
+            registry=registry, patching=service, spark=spark_service, store=store
+        )
         app.state.store = store
         app.state.job_archive_path = str(cfg.paths.job_archive_path)
         app.state.packages = packages
@@ -881,12 +902,17 @@ def _register_auth_middleware(app: FastAPI) -> None:
     @app.middleware("http")
     async def _auth_guard(request: Request, call_next: RequestResponseEndpoint) -> Response:
         auth: AuthManager | None = getattr(request.app.state, "auth", None)
-        if auth is None or request.url.path in _PUBLIC_PATHS:
+        # The path that is routed on. Not request.url.path, which Starlette puts
+        # together with the client's Host header.
+        path: str = request.scope["path"]
+        # /api/v1 takes API tokens, never sessions, and checks them itself, also
+        # when authentication is off (see api_v1.py).
+        if auth is None or path in _PUBLIC_PATHS or path.startswith(API_PREFIX + "/"):
             return await call_next(request)
         token = request.cookies.get(SESSION_COOKIE_NAME)
         session = await run_in_threadpool(auth.validate, token) if token else None
         if session is None:
-            if request.url.path.startswith("/api/"):
+            if path.startswith("/api/"):
                 return JSONResponse({"detail": "authentication required"}, status_code=401)
             return RedirectResponse("/login.html", status_code=302)
         request.state.user = session.username
@@ -1190,6 +1216,45 @@ def _register_routes(app: FastAPI) -> None:
             path="/",
         )
         logger.info("basic-auth password changed; other sessions revoked", user=username)
+        return {"ok": True}
+
+    # -- API tokens (for /api/v1; managed here, by signed-in users only) ----------
+
+    def _api_tokens(request: Request) -> ApiTokenManager:
+        manager: ApiTokenManager = request.app.state.api_tokens
+        return manager
+
+    def _token_view(row: ApiTokenRow) -> dict[str, Any]:
+        return row.model_dump(mode="json", exclude={"token_hash"})
+
+    @app.get("/api/tokens")
+    def list_api_tokens(request: Request) -> list[dict[str, Any]]:
+        return [_token_view(row) for row in _api_tokens(request).list()]
+
+    @app.post("/api/tokens", status_code=201)
+    def create_api_token(body: ApiTokenIn, request: Request) -> dict[str, Any]:
+        """The only response that ever has the token itself."""
+        username = _current_user(request)
+        if username is None:
+            raise HTTPException(
+                status_code=409,
+                detail="API tokens require authentication: without it, anyone who can reach "
+                "this service could create one",
+            )
+        try:
+            token, row = _api_tokens(request).create(
+                body.name, body.scope, created_by=username, expires_days=body.expires_days
+            )
+        except AuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except StoreError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {**_token_view(row), "token": token}
+
+    @app.delete("/api/tokens/{token_id}")
+    def revoke_api_token(token_id: str, request: Request) -> dict[str, bool]:
+        if not _api_tokens(request).revoke(token_id, revoked_by=_current_user(request)):
+            raise HTTPException(status_code=404, detail="API token not found")
         return {"ok": True}
 
     # -- environments (create/edit; DB-backed, UI-managed) ----------------------
@@ -2729,6 +2794,9 @@ def _register_routes(app: FastAPI) -> None:
             )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
+
+    # -- automation API (token-authenticated; see api_v1.py) ---------------------
+    app.include_router(build_router(_map_error))
 
     # -- static UI (mounted last so /api and /health win) -----------------------
     app.mount("/", StaticFiles(directory=_STATIC_DIR, html=True), name="static")
