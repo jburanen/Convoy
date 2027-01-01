@@ -9,6 +9,12 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.8.1
+
+**Fixed: odd Spark upgrade output could hang its job.** The pattern that tidies
+progress counters in the job log could take practically forever on a long run of
+digits and slashes. It now takes time in proportion to the output.
+
 ## v1.8.0
 
 **API for automation.** `/api/v1` lists hosts, packages and jobs, and can
