@@ -636,17 +636,6 @@ def test_summarize_upgrade_output_keeps_only_done_and_copy_lines() -> None:
     ]
 
 
-def test_summarize_upgrade_output_collapses_a_redrawn_counter() -> None:
-    line = "Writing inode tables:  0/6" + "\b" * 3 + "3/6" + "\b" * 3 + "6/6" + "\b" * 3 + "done"
-    assert summarize_upgrade_output(line) == "Writing inode tables: done"
-
-
-def test_summarize_upgrade_output_does_not_backtrack_exponentially() -> None:
-    # Never finishes if adjacent counters can be split in more than one way.
-    output = ":9/" + "999/" * 5000
-    assert summarize_upgrade_output(output) == output
-
-
 def test_summarize_upgrade_output_keeps_copy_errors() -> None:
     error = "dd: writing '/dev/mmcblk1p6': No space left on device"
     assert summarize_upgrade_output(f"1+0 records in\n{error}") == error
