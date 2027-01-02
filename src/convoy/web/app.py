@@ -45,6 +45,7 @@ from ..credentials import (
 from ..errors import (
     AuthError,
     CDTError,
+    ConfigError,
     CredentialError,
     InventoryError,
     ItemChangedError,
@@ -122,6 +123,7 @@ from .auth import (
     LoginThrottle,
     load_active_auth_settings,
 )
+from .headless import check_default_password, started_headless, ui_enabled
 from .uploads import (
     UPLOAD_CHUNK,
     UploadTickets,
@@ -557,6 +559,7 @@ def create_app(
     authenticator: Authenticator | None = None,
     auth_settings: AuthSettings | None = None,
     spark_probe_reachable: Callable[[str, int], bool] | None = None,
+    ui: bool | None = None,
 ) -> FastAPI:
     """Build the app. Tests pass a custom ``config`` (tmp paths), a fake
     ``client_factory``, and — to exercise auth without a live directory — a fake
@@ -565,7 +568,9 @@ def create_app(
     environment at startup (auth stays off when it isn't configured).
     ``spark_probe_reachable`` overrides SparkPatchingService's post-reboot
     reachability check (real ICMP/TCP by default) — tests inject one that
-    skips real network I/O against inventory addresses that don't exist."""
+    skips real network I/O against inventory addresses that don't exist.
+    ``ui``: whether there is a web UI; by default as CONVOY_UI says (headless.py)."""
+    headless = not (ui_enabled() if ui is None else ui)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -597,7 +602,9 @@ def create_app(
         auth: AuthManager | None = None
         active_auth = authenticator
         settings: AuthSettings | BasicAuthSettings | None = auth_settings
-        if active_auth is None:
+        if headless:
+            active_auth = None  # there is nothing to sign in to
+        elif active_auth is None:
             settings = load_active_auth_settings()
             if isinstance(settings, BasicAuthSettings):
                 active_auth = BasicAuthenticator(store, settings)
@@ -612,12 +619,23 @@ def create_app(
                 )
             auth = AuthManager(store, active_auth, settings)
         app.state.auth = auth
+        # Whether everyone who gets in has to show who they are. Headless, every
+        # route but /health wants an API token or an upload ticket.
+        protected = auth is not None or headless
+        if headless:
+            started_headless(store)
 
         # H3: a tool that can reboot production firewalls should not sit on the
         # shipped default password quietly. Warned on EVERY startup while it is
         # still live, not once — an operator who never reads the first boot log
         # is exactly the one who needs telling.
         if isinstance(active_auth, BasicAuthenticator) and active_auth.uses_default_password:
+            try:
+                check_default_password(store)
+            except ConfigError as exc:
+                # On a line of its own: the traceback of a failed start buries it.
+                logger.error(str(exc))
+                raise
             logger.warning(
                 "SECURITY: still using the built-in default password "
                 "(admin/admin) — anyone who can reach this service has full "
@@ -633,7 +651,7 @@ def create_app(
         # services/environments.py).
         registry = EnvironmentRegistry()
         env_manager = EnvironmentManager(
-            store, registry, credentials, client_factory, auth_enabled=auth is not None
+            store, registry, credentials, client_factory, auth_enabled=protected
         )
         env_manager.seed_from_config(cfg)
         env_manager.rebuild()
@@ -646,7 +664,7 @@ def create_app(
         # is no longer "silently exposing secrets" the way it used to be —
         # storage is genuinely unusable here — just a heads-up that the
         # operator's stored preference isn't taking effect yet.
-        if auth is None:
+        if not protected:
             # H5: running open exposes EVERY destructive route — enumerate the
             # estate, delete environments, cancel jobs, bootstrap firewall admin
             # accounts. Only credential *storage* was ever gated on auth. Warn
@@ -797,7 +815,7 @@ def create_app(
             firewalls=firewall_manager,
             credentials=credentials,
             locked_reason=getattr(app.state, "credentials_error", None),
-            auth_enabled=auth is not None,
+            auth_enabled=protected,
             hosts=prov_jobs,
             credential_jobs=cred_jobs,
             primary=primary_connect,
@@ -864,7 +882,14 @@ def create_app(
         version=__version__,
         summary="Orchestration API for Check Point CDT/CPUSE deployments.",
         lifespan=lifespan,
+        # FastAPI's own pages (/docs, /redoc) and the schema that they show.
+        openapi_url=None if headless else "/openapi.json",
     )
+    if headless:
+        _register_security_headers(app)
+        _register_health(app)
+        _register_api_v1(app)
+        return app
     # Registered after the auth guard so it runs OUTSIDE it — Starlette
     # applies middleware in reverse order of registration, and the headers
     # must be on every response including the 401s and redirects the auth
@@ -1097,11 +1122,23 @@ def _map_error(exc: OrchestratorError) -> HTTPException:
     return HTTPException(status_code=status, detail=str(exc))
 
 
-def _register_routes(app: FastAPI) -> None:
+def _register_health(app: FastAPI) -> None:
     @app.get("/health")
     def health() -> dict[str, str]:
         """Liveness/readiness probe. Cheap, no external dependencies."""
         return {"status": "ok", "version": __version__}
+
+
+def _register_api_v1(app: FastAPI) -> None:
+    """The automation API (token-authenticated; see api_v1.py)."""
+    app.include_router(build_upload_router(API_PREFIX, _map_error))
+    app.include_router(build_setup_router(_map_error))  # before the 404 of the next one
+    app.include_router(build_router(_map_error))
+
+
+def _register_routes(app: FastAPI) -> None:
+    """Everything, with the web UI and its API."""
+    _register_health(app)
 
     @app.get("/api/status")
     def status(request: Request) -> dict[str, Any]:
@@ -2885,10 +2922,7 @@ def _register_routes(app: FastAPI) -> None:
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
 
-    # -- automation API (token-authenticated; see api_v1.py) ---------------------
-    app.include_router(build_upload_router(API_PREFIX, _map_error))
-    app.include_router(build_setup_router(_map_error))  # before the 404 of the next one
-    app.include_router(build_router(_map_error))
+    _register_api_v1(app)
 
     # -- static UI (mounted last so /api and /health win) -----------------------
     app.mount("/", StaticFiles(directory=_STATIC_DIR, html=True), name="static")

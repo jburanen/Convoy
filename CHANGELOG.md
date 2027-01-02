@@ -9,6 +9,22 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.11.0
+
+**Convoy can run without its web UI.** With the new setting `CONVOY_UI=off`, only
+`/health` and the API are left, and every request to the API needs a token or an
+upload ticket. Without the setting, nothing changes. The database stays at schema
+v38.
+
+- Credentials can still be stored, as nobody gets in without a token.
+- The log says at the start that Convoy is headless, and how to create a token if
+  there is none.
+- **Once it has been headless, Convoy refuses to start with the web UI and the
+  default password** (admin/admin). Set `BASIC_AUTH_PASSWORD` first.
+
+See [how to switch](docs/headless.md), and how to see and cancel jobs without a UI.
+**Check that no job is running first**: a restart interrupts running jobs.
+
 ## v1.10.0
 
 **Convoy can be set up through the API**, from an empty one to the first dry run
