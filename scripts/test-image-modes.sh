@@ -57,13 +57,18 @@ expect() {  # the status, then what to ask curl
   [ "$got" = "$want" ] || fail "$* answered $got, not $want"
 }
 
+# Not "... | grep -q": that stops reading at the first match, and with pipefail the
+# writer's broken pipe then counts as a failure.
+logged() { [[ "$(docker logs convoy 2>&1)" == *"$1"* ]]; }
+succeeded() { [[ "$1" == *'"succeeded"'* ]]; }
+
 post() { curl -fsS -H "$AUTH" -H 'Content-Type: application/json' -d "$2" "$URL/api/v1$1"; }
 setup() { curl -fsS -H "$AUTH" "$URL/api/v1/setup/environments/HQ"; }
 
 echo ">> new, without the web UI"
 start CONVOY_UI=off
 healthy "new and headless"
-docker logs convoy 2>&1 | grep -q "convoy token create" || fail "the log does not say how to get in"
+logged "convoy token create" || fail "the log does not say how to get in"
 docker compose down -v >/dev/null 2>&1
 
 echo ">> new, with the web UI"
@@ -73,12 +78,12 @@ expect 200 "$URL/login.html"
 expect 302 "$URL/"
 AUTH="Authorization: Bearer $(docker exec convoy convoy token create ci --scope manage 2>/dev/null)"
 post /setup/environments '{"name": "HQ", "store_credentials": true}' >/dev/null
-post /setup/environments/HQ/credential-sets \
-  '{"name": "svc", "ssh_username": "svc", "ssh_password": "x1", "expert_password": "x2"}' |
-  grep -q '"succeeded"' || fail "the credentials were not stored"
-post /setup/environments/HQ/firewalls \
-  '{"name": "fw-01", "address": "192.0.2.20", "role": "firewall", "credential_set": "svc"}' |
-  grep -q '"succeeded"' || fail "the firewall was not stored"
+answer="$(post /setup/environments/HQ/credential-sets \
+  '{"name": "svc", "ssh_username": "svc", "ssh_password": "x1", "expert_password": "x2"}')"
+succeeded "$answer" || fail "the credentials were not stored"
+answer="$(post /setup/environments/HQ/firewalls \
+  '{"name": "fw-01", "address": "192.0.2.20", "role": "firewall", "credential_set": "svc"}')"
+succeeded "$answer" || fail "the firewall was not stored"
 before="$(setup)"
 
 echo ">> the same one, headless"
@@ -94,10 +99,10 @@ expect 401 "$URL/api/v1/hosts"
 echo ">> back, with the default password"
 start CONVOY_UI=on
 for _ in $(seq 30); do
-  docker logs convoy 2>&1 | grep -q "BASIC_AUTH_PASSWORD" && break
+  logged BASIC_AUTH_PASSWORD && break
   sleep 1
 done
-docker logs convoy 2>&1 | grep -q "BASIC_AUTH_PASSWORD" || fail "it does not name the setting"
+logged BASIC_AUTH_PASSWORD || fail "it does not name the setting"
 [ "$(code "$URL/login.html" || true)" = 000 ] || fail "it started with the default password"
 
 echo ">> back, with another password"
