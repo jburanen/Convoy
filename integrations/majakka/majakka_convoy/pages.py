@@ -24,6 +24,7 @@ from majakka.core.plugins import (
 from pydantic import BaseModel
 
 from .api import ConvoyHost, Job, Package, Status
+from .setup_pages import SETUP_PAGE
 
 KINDS = {"management": "Management server", "firewall": "Firewall", "spark": "Spark firewall"}
 # As Convoy's install dialog has them.
@@ -58,6 +59,18 @@ _JOBS = {
     "pkgs.keep": "Keep package",
     "pkgs.notkeep": "Stop keeping package",
     "pkgs.delete": "Delete package",
+    # These are only in the answers of Convoy with a token that has the scope Manage.
+    "prov.add": "Add host to Convoy",
+    "prov.edit": "Change host in Convoy",
+    "prov.delete": "Remove host from Convoy",
+    "prov.bootstrap": "Make account on server",
+    "prov.connect": "Connect primary server",
+    "prov.apirepair": "Open Management API",
+    "prov.s1c": "Connect Smart-1 Cloud",
+    "cred.add": "Add credential set",
+    "cred.edit": "Change credential set",
+    "cred.delete": "Delete credential set",
+    "cred.bootstrap": "Make account on firewall",
 }
 _STATUS = {
     "pending": ("Waiting", HealthStatus.UNKNOWN),
@@ -105,6 +118,10 @@ def overview(state: State) -> list[Stats | Text]:
             ]
         )
     ]
+    if state.status.manages:
+        setup = Stat(label="Setup", value="Open", note="for administrators", href=SETUP_PAGE)
+        assert isinstance(blocks[0], Stats)
+        blocks[0].items.append(setup)
     if not state.status.deploys:
         blocks.append(
             Text(text="The API token can only read, so nothing can be started.", hint=True)

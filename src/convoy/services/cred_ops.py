@@ -21,7 +21,8 @@ from __future__ import annotations
 
 from ..credentials import CredentialStore
 from ..errors import InventoryError
-from ..store import JobRecord, JobStatus, Store, utcnow
+from ..revisions import UNCHECKED, Expected, check_revision, credential_set_revision, setup_change
+from ..store import JobRecord, JobStatus, RequestKey, Store, utcnow
 
 JOB_ADD = "cred.add"
 JOB_EDIT = "cred.edit"
@@ -38,6 +39,7 @@ class CredentialJobService:
 
     # -- submit ---------------------------------------------------------------
 
+    @setup_change
     def submit_put(
         self,
         environment: str,
@@ -50,10 +52,13 @@ class CredentialJobService:
         api_key: str | None,
         default_if_none: bool,
         triggered_by: str | None = None,
+        expected: Expected = UNCHECKED,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """Whether this is an add or an edit is decided here (a secret-free
         read), before the kind is picked — the job kind itself is what the
         Jobs tab's Env/Target columns key off of."""
+        self._check(environment, name, expected)
         kind = JOB_ADD if self._credentials.get_info(environment, name) is None else JOB_EDIT
         job = self._start(
             kind,
@@ -61,6 +66,7 @@ class CredentialJobService:
             environment=environment,
             params={"ssh_username": ssh_username, "default_if_none": default_if_none},
             triggered_by=triggered_by,
+            request=request,
         )
         try:
             info = self._credentials.put_set(
@@ -81,15 +87,28 @@ class CredentialJobService:
             self._fail(job, exc)
         return self._store.get_job(job.id)
 
+    @setup_change
     def submit_delete(
-        self, environment: str, name: str, *, triggered_by: str | None = None
+        self,
+        environment: str,
+        name: str,
+        *,
+        triggered_by: str | None = None,
+        expected: Expected = UNCHECKED,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         if self._credentials.get_info(environment, name) is None:
             raise InventoryError(
                 f"credential set {name!r} not found in environment {environment!r}"
             )
+        self._check(environment, name, expected)
         job = self._start(
-            JOB_DELETE, target=name, environment=environment, params={}, triggered_by=triggered_by
+            JOB_DELETE,
+            target=name,
+            environment=environment,
+            params={},
+            triggered_by=triggered_by,
+            request=request,
         )
         try:
             deleted = self._credentials.delete_set(environment, name)
@@ -101,7 +120,19 @@ class CredentialJobService:
             self._fail(job, exc)
         return self._store.get_job(job.id)
 
+    @setup_change
+    def set_default(self, environment: str, name: str, *, expected: Expected = UNCHECKED) -> bool:
+        """Not a job: it only moves a pointer. False if there is no such set."""
+        if self._credentials.get_info(environment, name) is None:
+            return False
+        self._check(environment, name, expected)
+        return self._credentials.set_default(environment, name)
+
     # -- internals --------------------------------------------------------------
+
+    def _check(self, environment: str, name: str, expected: Expected) -> None:
+        current = self._store.get_credential_set_by_name(environment, name)
+        check_revision(f"credential set {name!r}", credential_set_revision(current), expected)
 
     def _start(
         self,
@@ -111,6 +142,7 @@ class CredentialJobService:
         environment: str,
         params: dict[str, object],
         triggered_by: str | None,
+        request: RequestKey | None,
     ) -> JobRecord:
         job = JobRecord(
             kind=kind,
@@ -121,7 +153,7 @@ class CredentialJobService:
             status=JobStatus.RUNNING,
             started_at=utcnow(),
         )
-        self._store.insert_job(job)
+        self._store.insert_job(job, request)
         return job
 
     def _succeed(self, job: JobRecord, message: str) -> None:

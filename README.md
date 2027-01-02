@@ -100,7 +100,7 @@ docker exec convoy convoy token list
 docker exec convoy convoy token revoke majakka
 ```
 
-The token is shown once. Send it as `Authorization: Bearer <token>`. A **Read** token lists hosts, packages and jobs. A **Deploy** token can also refresh, import, install, uninstall, update the Deployment Agent, and upload, keep and delete packages, in every environment that stores credentials.
+The token is shown once. Send it as `Authorization: Bearer <token>`. A **Read** token lists hosts, packages and jobs. A **Deploy** token can also refresh, import, install, uninstall, update the Deployment Agent, and upload, keep and delete packages, in every environment that stores credentials. A **Manage** token can also set up Convoy: environments, hosts and credentials.
 
 ```bash
 curl -H "Authorization: Bearer $CONVOY_TOKEN" https://convoy.example.lan:8080/api/v1/hosts

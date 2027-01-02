@@ -1,0 +1,567 @@
+"""Setting up Convoy from Majakka: for administrators alone, and no secret stays anywhere."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from majakka.core.plugins import Button, DrawerContent, Fields, PanelContent, Text
+from majakka.core.plugins.cache import MemoryCache
+from majakka_convoy import ConvoyPlugin, setup
+from majakka_convoy.setup_pages import NO_SCOPE
+from test_plugin import Answer, Convoy, Make, job, make
+
+__all__ = ["make"]  # a fixture
+
+BASE = "/api/v1/setup/environments"
+HQ = f"{BASE}/HQ"
+STATUS = {"version": "1.10.0", "token": "majakka", "scope": "manage"}
+ENV = {"name": "HQ", "type": "sms", "store_credentials": True, "revision": "r-env"}
+SERVER = {
+    "name": "mgmt-01",
+    "address": "192.0.2.10",
+    "role": "primary_sms",
+    "ssh_user": "admin",
+    "ssh_port": 22,
+    "notes": None,
+    "credential_set": "main",
+    "revision": "r-server",
+}
+FIREWALL = SERVER | {
+    "name": "fw-01",
+    "address": "192.0.2.20",
+    "role": "firewall",
+    "cluster_name": "edge",
+    "mds_domain": None,
+    "tags": ["lab"],
+    "revision": "r-fw",
+}
+SET = {
+    "name": "main",
+    "ssh_username": "svc-convoy",
+    "ssh_auth": "password",
+    "has_expert_password": True,
+    "has_api_key": False,
+    "default": True,
+    "used_by": ["mgmt-01", "fw-01"],
+    "revision": "r-set",
+}
+ALL = {
+    "environment": ENV,
+    "servers": [SERVER],
+    "firewalls": [FIREWALL],
+    "credential_sets": [SET],
+    "smart1cloud": None,
+}
+DONE = job("succeeded", kind="prov.edit", package=None)
+KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nbWFya2VyLWtleQ==\n-----END OPENSSH PRIVATE KEY-----\n"
+Ready = tuple[ConvoyPlugin, Convoy]
+
+
+async def ready(make: Make, says: dict[str, Any] | None = None, **more: Any) -> Ready:
+    """With a token that has the scope Manage, unless ``says`` has another status."""
+    answers = {"GET /api/v1/status": STATUS, f"GET {BASE}": [ENV], f"GET {HQ}": ALL}
+    plugin, convoy = make(answers | (says or {}), **more)
+    await plugin.panel_action("overview", "list", {})
+    convoy.asked.clear()
+    return plugin, convoy
+
+
+async def settle(plugin: ConvoyPlugin) -> None:
+    await asyncio.gather(*plugin._setup._tasks)
+
+
+def texts(content: PanelContent) -> str:
+    """What a user who is no administrator sees of it: no buttons."""
+    flat = [x for b in content.blocks for x in getattr(b, "blocks", [b])]
+    return " ".join(b.text for b in flat if isinstance(b, Text))
+
+
+def buttons(content: PanelContent) -> dict[str, Button]:
+    return {b.label: b for b in content.buttons()}
+
+
+def fields(content: DrawerContent) -> dict[str, Any]:
+    groups = [g for column in content.columns for g in column]
+    return {f.name: f for g in groups for p in g.parts if isinstance(p, Fields) for f in p.fields}
+
+
+# ------------------------------------------------------------------ who may
+def test_only_for_administrators() -> None:
+    manifest = ConvoyPlugin.manifest
+    panels = {p.id: p for p in manifest.panels}
+    drawers = {d.id: d for d in manifest.drawers}
+    assert all(panels[p].admin_only for p in setup.PANELS)
+    assert all(drawers[d].admin_only for d in setup.DRAWERS)
+    # And no action of the setup is in something that others can use, or runs as a job.
+    mine = {a for p in setup.PANELS for a in panels[p].actions}
+    mine |= {a for d in setup.DRAWERS for a in drawers[d].actions}
+    others = [*manifest.panels, *manifest.drawers]
+    for other in (x for x in others if not x.admin_only):
+        assert not mine & set(other.actions), other.id
+    assert not [a for a in manifest.actions if a.short_name in mine and (a.uses_hosts or a.inputs)]
+
+
+@pytest.mark.parametrize("scope", ["read", "deploy"])
+async def test_other_tokens_get_nothing(make: Make, scope: str) -> None:
+    plugin, convoy = await ready(make, {"GET /api/v1/status": STATUS | {"scope": scope}})
+    for panel in setup.PANELS:
+        content = await plugin.panel_view(panel, {"name": "HQ"})
+        assert texts(content) == NO_SCOPE and not content.buttons()
+        for action in next(p for p in plugin.manifest.panels if p.id == panel).actions:
+            assert not (await plugin.panel_action(panel, action, {"env": "HQ"})).ok
+    for drawer in setup.DRAWERS:
+        with pytest.raises(ValueError, match="Manage"):
+            await plugin.drawer_view(drawer, {"env": "HQ"})
+        for action in next(d for d in plugin.manifest.drawers if d.id == drawer).actions:
+            assert not (await plugin.drawer_action(drawer, action, {"env": "HQ"})).ok
+    assert convoy.asked == []
+    assert "Setup" not in str(await plugin.panel("overview"))
+
+
+async def test_a_new_token_counts_at_once(make: Make) -> None:
+    """Also if Convoy was never read, as right after the plugin was set up."""
+    plugin, _ = make({"GET /api/v1/status": STATUS, f"GET {BASE}": [ENV]})
+    assert buttons(await plugin.panel_view("environments", {}))
+    plugin, convoy = await ready(make, {"GET /api/v1/status": STATUS | {"scope": "deploy"}})
+    convoy.says["GET /api/v1/status"] = STATUS
+    assert plugin._last
+    plugin._last = plugin._last.model_copy(update={"read_at": datetime(2026, 1, 1, tzinfo=UTC)})
+    assert buttons(await plugin.panel_view("environments", {}))
+
+
+async def test_a_manage_token_can_deploy_too(make: Make) -> None:
+    plugin, _ = await ready(make)
+    assert "/pages/setup" in str(await plugin.panel("overview"))
+    assert plugin._deploys()
+
+
+async def test_texts_name_nothing(make: Make) -> None:
+    """Majakka hides the buttons from others, but not the text."""
+    plugin, _ = await ready(make)
+    for panel in setup.PANELS:
+        content = await plugin.panel_view(panel, {"name": "HQ"})
+        for name in ("HQ", "mgmt-01", "fw-01", "192.0.2", "main", "svc-convoy"):
+            assert name not in texts(content)
+    shown = " ".join(buttons(await plugin.panel_view("setup", {"name": "HQ"})))
+    for name in ("mgmt-01", "fw-01", "192.0.2.20", "svc-convoy", "used by 2 hosts"):
+        assert name in shown
+
+
+async def test_without_stored_credentials(make: Make) -> None:
+    env = ENV | {"store_credentials": False}
+    plugin, _ = await ready(make, {f"GET {HQ}": ALL | {"environment": env, "credential_sets": []}})
+    content = await plugin.panel_view("setup", {"name": "HQ"})
+    assert "only be deployed to from Convoy's own UI" in texts(content)
+    assert not [b for b in content.buttons() if b.drawer == "credentials"]
+    host = await plugin.drawer_view("host", {"env": "HQ", "kind": "servers", "host": "mgmt-01"})
+    assert "credential_set" not in fields(host)
+    primary = await plugin.drawer_view("primary", {"env": "HQ"})
+    assert primary.save is None
+
+
+# ------------------------------------------------------------------ changes
+AT = {"env": "HQ"}
+ON_FW = AT | {"kind": "firewalls", "host": "fw-01", "revision": "r-fw"}
+ON_SET = AT | {"set": "main", "revision": "r-set"}
+HOST = {"address": "192.0.2.20", "role": "firewall", "ssh_port": "22", "notes": ""}
+CASES: dict[str, tuple[str, str, dict[str, str], str, dict[str, Any]]] = {
+    "add environment": (
+        "environment",
+        "save_environment",
+        {"name": "Lab", "type": "mds", "store": "true"},
+        "",
+        {"name": "Lab", "type": "mds", "store_credentials": True},
+    ),
+    "delete environment": (
+        "environment",
+        "delete_environment",
+        AT | {"revision": "r-env"},
+        "/HQ/delete",
+        {"revision": "r-env"},
+    ),
+    "add firewall": (
+        "host",
+        "save_host",
+        AT | HOST | {"kind": "firewalls", "name": "fw-02", "tags": "a, b", "credential_set": ""},
+        "/HQ/firewalls",
+        {
+            "name": "fw-02",
+            "address": "192.0.2.20",
+            "role": "firewall",
+            "ssh_port": 22,
+            "notes": None,
+            "credential_set": None,
+            "tags": ["a", "b"],
+            "revision": None,
+        },
+    ),
+    "change server": (
+        "host",
+        "save_host",
+        AT
+        | HOST
+        | {"kind": "servers", "host": "mgmt-01", "revision": "r-server", "role": "log_server"},
+        "/HQ/servers",
+        {
+            "name": "mgmt-01",
+            "address": "192.0.2.20",
+            "role": "log_server",
+            "ssh_port": 22,
+            "notes": None,
+            "revision": "r-server",
+        },
+    ),
+    "remove firewall": (
+        "host",
+        "delete_host",
+        ON_FW,
+        "/HQ/firewalls/fw-01/delete",
+        {"revision": "r-fw"},
+    ),
+    "host key": (
+        "host",
+        "host_key",
+        ON_FW | {"confirmed": "true"},
+        "/HQ/hosts/fw-01/accept-host-key",
+        {"revision": "r-fw", "confirmed": True},
+    ),
+    "account on firewall": (
+        "host",
+        "bootstrap_firewall",
+        ON_FW | {"confirmed": "true"},
+        "/HQ/firewalls/fw-01/bootstrap",
+        {"confirmed": True},
+    ),
+    "credentials": (
+        "credentials",
+        "save_credentials",
+        ON_SET | {"ssh_username": "svc", "ssh_password": "marker-1", "expert_password": ""},
+        "/HQ/credential-sets",
+        {
+            "name": "main",
+            "ssh_username": "svc",
+            "ssh_password": "marker-1",
+            "default_if_none": True,
+            "revision": "r-set",
+        },
+    ),
+    "default credentials": (
+        "credentials",
+        "default_credentials",
+        ON_SET,
+        "/HQ/credential-sets/main/default",
+        {"revision": "r-set"},
+    ),
+    "delete credentials": (
+        "credentials",
+        "delete_credentials",
+        ON_SET,
+        "/HQ/credential-sets/main/delete",
+        {"revision": "r-set"},
+    ),
+    "account on server": (
+        "bootstrap",
+        "bootstrap",
+        AT
+        | {
+            "address": "192.0.2.10",
+            "ssh_port": "22",
+            "login_username": "admin",
+            "login_password": "marker-2",
+            "account_username": "svc",
+            "account_password": "marker-3",
+        },
+        "/HQ/bootstrap-server",
+        {
+            "address": "192.0.2.10",
+            "ssh_port": 22,
+            "login_username": "admin",
+            "login_password": "marker-2",
+            "account_username": "svc",
+            "account_password": "marker-3",
+        },
+    ),
+    "primary": (
+        "primary",
+        "connect_primary",
+        AT
+        | {
+            "name": "mgmt-01",
+            "address": "192.0.2.10",
+            "ssh_port": "22",
+            "credential_set": "main",
+            "seen": "mgmt-01",
+            "revision": "r-server",
+            "confirmed": "true",
+        },
+        "/HQ/connect-primary",
+        {
+            "name": "mgmt-01",
+            "address": "192.0.2.10",
+            "ssh_port": 22,
+            "credential_set": "main",
+            "confirm_address_change": False,
+            "revision": "r-server",
+        },
+    ),
+    "smart-1 cloud": (
+        "smart1cloud",
+        "connect_cloud",
+        AT | {"maas_prefix": "lab", "tenant_uuid": "t-1", "api_key": "marker-4", "revision": ""},
+        "/HQ/smart1cloud",
+        {"maas_prefix": "lab", "tenant_uuid": "t-1", "api_key": "marker-4", "revision": None},
+    ),
+}
+NO_JOB = ("add environment", "delete environment", "host key", "default credentials")
+
+
+@pytest.mark.parametrize("case", CASES)
+async def test_each_change(make: Make, case: str) -> None:
+    drawer, action, params, path, body = CASES[case]
+    said = ENV | {"name": "Lab"} if case == "add environment" else {"ok": True}
+    answer = said if case in NO_JOB else DONE
+    plugin, convoy = await ready(make, {f"POST {BASE}{path}": answer}, user="a" * 80)
+    result = await plugin.drawer_action(drawer, action, params)
+    assert result.ok, result.message
+    assert convoy.sent(f"POST {BASE}{path}") == [body | {"user": "a" * 64}]
+    assert len(convoy.ids()) == (0 if case in NO_JOB else 1)
+    plugin.ctx.start_job.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("case", CASES)
+async def test_changed_elsewhere_is_refused(make: Make, case: str) -> None:
+    drawer, action, params, path, _ = CASES[case]
+    why = Answer(409, {"detail": "it was changed since you opened it"})
+    plugin, convoy = await ready(make, {f"POST {BASE}{path}": why})
+    result = await plugin.drawer_action(drawer, action, params)
+    assert not result.ok and "changed since you opened it" in result.message
+    assert len(convoy.sent(f"POST {BASE}{path}")) == 1
+
+
+async def test_a_job_that_failed_is_no_success(make: Make) -> None:
+    """Convoy answers 200 even then."""
+    failed = job("failed", error="no such role")
+    plugin, _ = await ready(make, {f"POST {HQ}/servers": failed})
+    result = await plugin.drawer_action(*CASES["change server"][:3])
+    assert not result.ok and "no such role" in result.message
+
+
+async def test_an_environment_changes_step_by_step(make: Make) -> None:
+    """Each with the revision that the one before led to."""
+    plugin, convoy = await ready(
+        make,
+        {
+            f"POST {HQ}/type": ENV | {"revision": "r-2"},
+            f"POST {HQ}/rename": ENV | {"name": "Main", "revision": "r-3"},
+        },
+    )
+    params = AT | {"revision": "r-env", "name": "Main", "type": "mds", "store": "true"}
+    result = await plugin.drawer_action("environment", "save_environment", params)
+    assert result.ok and result.href and "Main" in result.href
+    assert convoy.sent(f"POST {HQ}/type")[0]["revision"] == "r-env"
+    assert convoy.sent(f"POST {HQ}/rename")[0]["revision"] == "r-2"
+
+
+async def test_what_cannot_be_undone_asks_first(make: Make) -> None:
+    plugin, convoy = await ready(make)
+    off = AT | {"revision": "r-env", "name": "HQ", "type": "sms", "store": "false"}
+    asks = [
+        ("environment", "save_environment", off),
+        ("host", "host_key", ON_FW),
+        ("host", "bootstrap_firewall", ON_FW),
+    ]
+    primary = {k: v for k, v in CASES["primary"][2].items() if k != "confirmed"}
+    asks.append(("primary", "connect_primary", primary | {"address": "192.0.2.99"}))
+    for drawer, action, params in asks:
+        result = await plugin.drawer_action(drawer, action, params)
+        assert result.ask, action
+    assert result.ask and "192.0.2.10" in result.ask.note  # the address that it replaces
+    assert not [a for a, _ in convoy.asked if a.startswith("POST")]
+    for drawer in (
+        await plugin.drawer_view("environment", AT),
+        await plugin.drawer_view("host", ON_FW),
+    ):
+        assert drawer.delete and drawer.delete.confirm
+
+
+async def test_primary_never_replaces_another_server(make: Make) -> None:
+    plugin, convoy = await ready(make)
+    params = CASES["primary"][2] | {"seen": "", "revision": ""}
+    result = await plugin.drawer_action("primary", "connect_primary", params)
+    assert not result.ok and "another server" in result.message
+    assert not [a for a, _ in convoy.asked if a.startswith("POST")]
+
+
+# ------------------------------------------------------------------ secrets
+SECRET = [c for c in CASES if "marker" in str(CASES[c][2])]
+
+
+@pytest.mark.parametrize("case", SECRET)
+@pytest.mark.parametrize("end", ["ok", "failed", "lost", "refused"])
+async def test_secrets_stay_nowhere(make: Make, case: str, end: str) -> None:
+    drawer, action, params, path, _ = CASES[case]
+    answer: Any = {
+        "ok": DONE,
+        "failed": job("failed", error="no"),
+        "lost": ConnectionError("no answer"),
+        "refused": Answer(422, {"detail": [{"loc": ["body"], "msg": "too short"}]}),
+    }[end]
+    store = MemoryCache()
+    plugin, convoy = await ready(make, {f"POST {BASE}{path}": answer}, store=store)
+    result = await plugin.drawer_action(drawer, action, params)
+    assert "marker" in str(convoy.asked)  # it did go to Convoy
+    kept = [(await store.get(k)).value for k in await store.keys()]  # type: ignore[union-attr]
+    assert bool(kept) == (end == "lost")  # the id stays, for the next attempt
+    cached = [await plugin.ctx.cache.get(k) for k in await plugin.ctx.cache.keys()]
+    ctx = plugin.ctx
+    logged = [ctx.logger.mock_calls, ctx.toast.mock_calls, ctx.start_job.mock_calls]  # type: ignore[attr-defined]
+    assert "marker" not in f"{kept}{cached}{logged}{result!r}{plugin._last!r}"
+
+
+async def test_lost_answer_keeps_its_id(make: Make) -> None:
+    """Also after a restart of Majakka, and the secrets that were entered again go along."""
+    drawer, action, params, path, _ = CASES["account on server"]
+    store = MemoryCache()
+    lost = {f"POST {BASE}{path}": ConnectionError("no answer")}
+    plugin, before = await ready(make, lost, store=store)
+    assert not (await plugin.drawer_action(drawer, action, params)).ok
+    plugin, after = await ready(make, {f"POST {BASE}{path}": job()}, store=store)
+    result = await plugin.drawer_action(drawer, action, params)
+    assert result.ok and "earlier attempt" in result.message
+    assert len({*before.ids(), *after.ids()}) == 1
+    assert after.sent(f"POST {BASE}{path}")[0]["login_password"] == "marker-2"
+
+
+async def test_an_earlier_save_that_failed_is_done_again(make: Make) -> None:
+    drawer, action, params, path, _ = CASES["credentials"]
+    store = MemoryCache()
+    plugin, _ = await ready(make, {f"POST {BASE}{path}": ConnectionError("no answer")}, store=store)
+    await plugin.drawer_action(drawer, action, params)
+    answers = [Answer(200, job("failed", error="old")), Answer(200, DONE)]
+    plugin, convoy = await ready(make, {f"POST {BASE}{path}": answers}, store=store)
+    result = await plugin.drawer_action(drawer, action, params)
+    assert result.ok and result.message == "Saved main in Convoy."
+    assert len(set(convoy.ids())) == 2
+
+
+async def test_ssh_keys(make: Make) -> None:
+    plugin, convoy = await ready(make, {f"POST {HQ}/credential-sets": DONE})
+    shown = fields(await plugin.drawer_view("credentials", ON_SET))
+    assert shown["ssh_private_key"].type == "secret_text"
+    assert [n for n, f in shown.items() if f.is_secret and f.default] == []
+    pasted = "\n " + KEY.replace("\n", "\r\n") + " "
+    entered = ON_SET | {"ssh_private_key": pasted}
+    assert (await plugin.drawer_action("credentials", "save_credentials", entered)).ok
+    assert convoy.sent(f"POST {HQ}/credential-sets")[0]["ssh_private_key"] == KEY
+    for wrong in (
+        ON_SET | {"ssh_private_key": "marker-key"},
+        ON_SET | {"ssh_private_key": KEY[:-10]},
+        entered | {"ssh_password": "marker-1"},
+    ):
+        result = await plugin.drawer_action("credentials", "save_credentials", wrong)
+        assert "ssh_private_key" in result.errors and "marker" not in repr(result)
+    assert len(convoy.sent(f"POST {HQ}/credential-sets")) == 1
+
+
+# ------------------------------------------------------------------ asking a server
+FOUND = {
+    "name": "fw-02",
+    "address": "192.0.2.21",
+    "role": "cluster_member",
+    "already_there": False,
+    "needs_review": False,
+    "note": None,
+    "cluster_name": "edge",
+    "mds_domain": None,
+}
+
+
+async def test_discovery(make: Make) -> None:
+    unsure = FOUND | {"name": "fw-03", "needs_review": True, "note": "It may be a Spark."}
+    there = FOUND | {"name": "fw-01", "already_there": True}
+    found = {"found": [there, FOUND, unsure], "warnings": ["one of them has no address"]}
+    plugin, convoy = await ready(
+        make, {f"POST {HQ}/discover-firewalls": found, f"POST {HQ}/firewalls": DONE}
+    )
+    assert (await plugin.drawer_action("discover", "discover", AT | {"what": "firewalls"})).ok
+    assert (await plugin.panel_view("connect", {"name": "HQ"})).reload_seconds
+    await settle(plugin)
+    panel = await plugin.panel_view("connect", {"name": "HQ"})
+    assert panel.reload_seconds is None and "no address" not in texts(panel)
+    said = await plugin.panel_action("connect", "said", AT)
+    assert "no address" in said.message
+    drawer = await plugin.drawer_view("found", AT)
+    shown = fields(drawer)
+    assert (shown["pick_0"].default, shown["pick_1"].default) == ("cluster_member", "")
+    assert "pick_2" not in shown  # Convoy has the other one
+    assert drawer.save
+    chosen = drawer.save.params | {"pick_0": "cluster_member", "pick_1": "", "credential_set": ""}
+    result = await plugin.drawer_action("found", "add_found", chosen)
+    assert result.ok and "Added 1" in result.message
+    (sent,) = convoy.sent(f"POST {HQ}/firewalls")
+    assert (sent["name"], sent["cluster_name"], sent["credential_set"]) == ("fw-02", "edge", None)
+    assert "revision" not in sent  # so never over one that is there
+    everything = ALL | {
+        "firewalls": [FIREWALL, *({**FIREWALL, "name": n} for n in ("fw-02", "fw-03"))]
+    }
+    convoy.says[f"GET {HQ}"] = everything
+    assert not [
+        b
+        for b in (await plugin.panel_view("connect", {"name": "HQ"})).buttons()
+        if b.drawer == "found"
+    ]
+
+
+async def test_discovery_of_a_domain(make: Make) -> None:
+    mds = ALL | {"environment": ENV | {"type": "mds"}}
+    plugin, convoy = await ready(
+        make,
+        {
+            f"GET {HQ}": mds,
+            f"GET {HQ}/domains": {"domains": ["Lab"], "warnings": []},
+            f"POST {HQ}/discover-firewalls": {"found": [FOUND], "warnings": []},
+        },
+    )
+    await plugin.drawer_action("discover", "discover", AT | {"what": "firewalls", "domain": ""})
+    await settle(plugin)
+    assert fields(await plugin.drawer_view("discover", AT))["domain"].choices["Lab"] == "Lab"
+    await plugin.drawer_action("discover", "discover", AT | {"what": "firewalls", "domain": "Lab"})
+    await settle(plugin)
+    assert convoy.sent(f"POST {HQ}/discover-firewalls")[0]["domain"] == "Lab"
+    assert "pick_0" in fields(await plugin.drawer_view("found", AT))
+
+
+async def test_a_look_that_fails(make: Make) -> None:
+    why = Answer(502, {"detail": "192.0.2.10 refused the login"})
+    plugin, _ = await ready(make, {f"POST {HQ}/discover": why})
+    await plugin.drawer_action("discover", "discover", AT | {"what": "servers"})
+    await settle(plugin)
+    panel = await plugin.panel_view("connect", {"name": "HQ"})
+    assert "could not ask" in texts(panel) and "192.0.2" not in texts(panel)
+    assert "refused the login" in (await plugin.panel_action("connect", "said", AT)).message
+
+
+async def test_management_api(make: Make) -> None:
+    closed = {"started": True, "only_local": True, "error": None}
+    plugin, convoy = await ready(
+        make,
+        {f"GET {HQ}/api-access": closed, f"POST {HQ}/api-access/repair": Answer(202, job())},
+    )
+    await plugin.panel_action("connect", "api_access", AT)
+    await settle(plugin)
+    shown = buttons(await plugin.panel_view("connect", {"name": "HQ"}))
+    assert "restarts" in shown["Allow others"].confirm
+    result = await plugin.panel_action("connect", "repair_api", AT)
+    assert result.ok and result.href and "id=j1" in result.href
+    assert convoy.sent(f"POST {HQ}/api-access/repair") == [{"confirmed": True, "user": "alice"}]
+
+
+async def test_names_with_odd_characters_stay_one_part_of_the_path(make: Make) -> None:
+    path = f"{HQ}/firewalls/..%2F..%2Fpackages/delete"
+    plugin, convoy = await ready(make, {f"POST {path}": DONE})
+    await plugin.drawer_action("host", "delete_host", ON_FW | {"host": "../../packages"})
+    assert json.dumps(convoy.asked).count(path) == 1

@@ -31,9 +31,16 @@ from ..inventory import FIREWALL_ROLES, Host, Role
 from ..jobs import conflict_message
 from ..reporting import get_logger
 from ..store import JobEvent, JobRecord, JobStatus, RequestKey, ServerStateRow, Store, utcnow
+from .api_access import JOB_REPAIR_API_ACCESS
 from .common import EnvironmentRegistry, HostConnector, host_facts
+from .connect_primary import JOB_CONNECT_PRIMARY
+from .cred_ops import JOB_ADD as JOB_CRED_ADD
+from .cred_ops import JOB_DELETE as JOB_CRED_DELETE
+from .cred_ops import JOB_EDIT as JOB_CRED_EDIT
 from .da_upgrade import JOB_AGENT_CLOUD, JOB_AGENT_UPGRADE, DeploymentAgentService
+from .firewall_bootstrap import JOB_BOOTSTRAP_CREDENTIALS
 from .flight_ops import checks_for_host
+from .mgmt_bootstrap import JOB_BOOTSTRAP_MGMT
 from .patching import (
     JOB_IMPORT,
     JOB_IMPORT_CLOUD,
@@ -43,6 +50,10 @@ from .patching import (
     filename_matches_display_name,
 )
 from .pkgs_ops import JOB_DELETE, JOB_KEEP, JOB_NOTKEEP, JOB_UPLOAD, PackageJobService
+from .prov_ops import JOB_ADD as JOB_PROV_ADD
+from .prov_ops import JOB_DELETE as JOB_PROV_DELETE
+from .prov_ops import JOB_EDIT as JOB_PROV_EDIT
+from .s1c import JOB_CONNECT_S1C
 from .spark_patching import JOB_INSTALL as JOB_SPARK_INSTALL
 from .spark_patching import JOB_TRANSFER as JOB_SPARK_TRANSFER
 from .spark_patching import SparkPatchingService
@@ -50,7 +61,8 @@ from .spark_patching import SparkPatchingService
 logger = get_logger(__name__)
 
 # The jobs the API shows and can cancel: what it can start itself, whoever did.
-# Others (credentials, provisioning, CDT) are none of a deployment client's business.
+# Those of the setup only with the scope for it: they are none of a deployment
+# client's business. CDT's are not in the API at all.
 HOST_JOB_KINDS = (
     JOB_IMPORT,
     JOB_IMPORT_CLOUD,
@@ -63,6 +75,19 @@ HOST_JOB_KINDS = (
 )
 PACKAGE_JOB_KINDS = (JOB_UPLOAD, JOB_KEEP, JOB_NOTKEEP, JOB_DELETE)
 JOB_KINDS = HOST_JOB_KINDS + PACKAGE_JOB_KINDS
+# On a credential set rather than a host, which is their target.
+CREDENTIAL_JOB_KINDS = (JOB_CRED_ADD, JOB_CRED_EDIT, JOB_CRED_DELETE)
+SETUP_JOB_KINDS = (
+    *CREDENTIAL_JOB_KINDS,
+    JOB_BOOTSTRAP_CREDENTIALS,
+    JOB_PROV_ADD,
+    JOB_PROV_EDIT,
+    JOB_PROV_DELETE,
+    JOB_BOOTSTRAP_MGMT,
+    JOB_CONNECT_PRIMARY,
+    JOB_REPAIR_API_ACCESS,
+    JOB_CONNECT_S1C,
+)
 _ACTIVE = [JobStatus.PENDING, JobStatus.RUNNING]
 
 
@@ -125,6 +150,23 @@ def match_ready(requested: str, ready: Sequence[str]) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+def once(store: Store, request: RequestKey | None, submit: Callable[[], JobRecord]) -> JobRecord:
+    """The job ``request`` already has, or the one ``submit`` starts."""
+    if request is None:
+        return submit()
+    if job := store.find_requested_job(request):
+        return job
+    try:
+        return submit()
+    except OrchestratorError:
+        # The same request, sent twice at once: whatever refused this one, the
+        # other may have started the job meanwhile. The store lets only one of
+        # them record it (RepeatedRequestError).
+        if job := store.find_requested_job(request):
+            return job
+        raise
+
+
 class AutomationService:
     def __init__(
         self,
@@ -172,9 +214,14 @@ class AutomationService:
         environment: str | None = None,
         host: str | None = None,
         active: bool = False,
+        setup: bool = False,
     ) -> list[JobRecord]:
+        """``setup``: also those that set up Convoy."""
         # A package job has no environment or host, whatever its row says.
-        kinds = HOST_JOB_KINDS if environment or host else JOB_KINDS
+        kinds: tuple[str, ...] = HOST_JOB_KINDS if environment or host else JOB_KINDS
+        if setup:
+            # Nor has a credential set a host.
+            kinds += tuple(k for k in SETUP_JOB_KINDS if not (host and k in CREDENTIAL_JOB_KINDS))
         return self._store.list_jobs(
             limit=limit,
             kinds=list(kinds),
@@ -183,14 +230,14 @@ class AutomationService:
             statuses=_ACTIVE if active else None,
         )
 
-    def job(self, job_id: str) -> JobRecord:
+    def job(self, job_id: str, *, setup: bool = False) -> JobRecord:
         job = self._store.get_job(job_id)
-        if job.kind not in JOB_KINDS:
+        if job.kind not in JOB_KINDS and not (setup and job.kind in SETUP_JOB_KINDS):
             raise StoreError(f"job not found: {job_id!r}")
         return job
 
-    def events(self, job_id: str, after: int = 0) -> list[JobEvent]:
-        self.job(job_id)
+    def events(self, job_id: str, after: int = 0, *, setup: bool = False) -> list[JobEvent]:
+        self.job(job_id, setup=setup)
         return self._store.events(job_id, after_seq=after)
 
     def _plan(
@@ -274,7 +321,7 @@ class AutomationService:
             start = self._spark.submit_transfer if spark else self._patching.submit_import
             return start(environment, host.name, package, triggered_by=caller.name, request=request)
 
-        return self._once(request, submit)
+        return once(self._store, request, submit)
 
     def import_cloud(self, environment: str, name: str, package: str, caller: Caller) -> JobRecord:
         request = caller.request("import-cloud", environment, name, package)
@@ -289,7 +336,7 @@ class AutomationService:
                 environment, host.name, package, triggered_by=caller.name, request=request
             )
 
-        return self._once(request, submit)
+        return once(self._store, request, submit)
 
     def upgrade_agent(self, environment: str, name: str, package: str, caller: Caller) -> JobRecord:
         request = caller.request("agent-upgrade", environment, name, package)
@@ -300,7 +347,7 @@ class AutomationService:
                 environment, host.name, package, triggered_by=caller.name, request=request
             )
 
-        return self._once(request, submit)
+        return once(self._store, request, submit)
 
     def update_agent_from_cloud(self, environment: str, name: str, caller: Caller) -> JobRecord:
         request = caller.request("agent-cloud-update", environment, name)
@@ -311,7 +358,7 @@ class AutomationService:
                 environment, host.name, triggered_by=caller.name, request=request
             )
 
-        return self._once(request, submit)
+        return once(self._store, request, submit)
 
     def install(
         self,
@@ -404,7 +451,7 @@ class AutomationService:
                 raise DeploymentRefused(found.assessment)
             return start(found, found.package)
 
-        job = self._once(request, submit)
+        job = once(self._store, request, submit)
         if found is None or not found.assessment.ok:
             # Started by an earlier request: a plan made now is about that very job.
             package = job.params.get("package_id") or job.params.get("package")
@@ -414,8 +461,8 @@ class AutomationService:
             )
         return found, job
 
-    def cancel(self, job_id: str, caller: Caller) -> JobRecord:
-        job = self.job(job_id)
+    def cancel(self, job_id: str, caller: Caller, *, setup: bool = False) -> JobRecord:
+        job = self.job(job_id, setup=setup)
         finished = f"job {job_id!r} is already finished"
         if job.status.is_terminal:
             raise JobConflictError(finished)
@@ -425,13 +472,14 @@ class AutomationService:
             except StoreError as exc:  # it finished just now
                 raise JobConflictError(finished) from exc
             self._store.append_event(job_id, f"cancel requested by {caller.name}")
-        return self.job(job_id)
+        return self.job(job_id, setup=setup)
 
     # -- packages (immediate jobs) -------------------------------------------------
 
     def keep_package(self, filename: str, keep: bool, caller: Caller) -> JobRecord:
         request = caller.request("keep", filename, keep)
-        return self._once(
+        return once(
+            self._store,
             request,
             lambda: self._packages.submit_retention(
                 filename, keep, triggered_by=caller.name, request=request
@@ -440,7 +488,8 @@ class AutomationService:
 
     def delete_package(self, filename: str, caller: Caller) -> JobRecord:
         request = caller.request("delete", filename)
-        return self._once(
+        return once(
+            self._store,
             request,
             lambda: self._packages.submit_delete(
                 filename, triggered_by=caller.name, request=request
@@ -455,7 +504,8 @@ class AutomationService:
     def store_upload(self, filename: str, size: int, staged: Path, caller: Caller) -> JobRecord:
         """``staged`` is the whole file, and the caller's to remove."""
         request = caller.request("upload", filename, size)
-        return self._once(
+        return once(
+            self._store,
             request,
             lambda: self._packages.submit_upload(
                 filename, staged, triggered_by=caller.name, request=request
@@ -463,22 +513,6 @@ class AutomationService:
         )
 
     # -- helpers -------------------------------------------------------------------
-
-    def _once(self, request: RequestKey | None, submit: Callable[[], JobRecord]) -> JobRecord:
-        """The job ``request`` already has, or the one ``submit`` starts."""
-        if request is None:
-            return submit()
-        if job := self._store.find_requested_job(request):
-            return job
-        try:
-            return submit()
-        except OrchestratorError:
-            # The same request, sent twice at once: whatever refused this one,
-            # the other may have started the job meanwhile. The store lets only
-            # one of them record it (RepeatedRequestError).
-            if job := self._store.find_requested_job(request):
-                return job
-            raise
 
     def _deployable(self, environment: str, name: str) -> Host:
         connector = self._registry.get(environment)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from ..errors import InventoryError
 from ..inventory import FIREWALL_ROLES, Host, Role
+from ..revisions import UNCHECKED, Expected, check_revision, host_revision, setup_change
 from ..store import FirewallRow, Store
 from .environments import EnvironmentManager
 
@@ -34,6 +35,7 @@ class FirewallManager:
         self._require_env(environment)
         return self._store.list_firewalls(environment)
 
+    @setup_change
     def add_firewall(
         self,
         environment: str,
@@ -81,12 +83,14 @@ class FirewallManager:
                 self._store.assign_firewall_credential_set(environment, host.name, default.id)
         self._env_manager.rebuild()
 
+    @setup_change
     def remove_firewall(self, environment: str, name: str) -> None:
         self._require_env(environment)
         if not self._store.delete_firewall(environment, name):
             raise InventoryError(f"firewall {name!r} not found in environment {environment!r}")
         self._env_manager.rebuild()
 
+    @setup_change
     def assign_credential(self, environment: str, host_name: str, set_name: str | None) -> None:
         """Assign a credential set (by name) to a firewall, or clear the
         assignment with ``None``. Rebuilds the registry so resolution sees it."""
@@ -103,7 +107,15 @@ class FirewallManager:
             raise InventoryError(f"firewall {host_name!r} not found in environment {environment!r}")
         self._env_manager.rebuild()
 
-    def set_cluster_name(self, environment: str, host_name: str, cluster_name: str | None) -> None:
+    @setup_change
+    def set_cluster_name(
+        self,
+        environment: str,
+        host_name: str,
+        cluster_name: str | None,
+        *,
+        expected: Expected = UNCHECKED,
+    ) -> None:
         """Set (or clear, with ``None``) a firewall's real cluster object
         name. Called at discovery-import time (kind-gated in
         services/prov_ops.py so an ordinary edit can never clobber it) and by
@@ -112,20 +124,34 @@ class FirewallManager:
         here — cheap, and keeps this method's behavior uniform with
         assign_credential rather than a special-cased exception."""
         self._require_env(environment)
+        self._check(environment, host_name, expected)
         if not self._store.set_firewall_cluster_name(environment, host_name, cluster_name):
             raise InventoryError(f"firewall {host_name!r} not found in environment {environment!r}")
         self._env_manager.rebuild()
 
-    def set_domain(self, environment: str, host_name: str, mds_domain: str | None) -> None:
+    @setup_change
+    def set_domain(
+        self,
+        environment: str,
+        host_name: str,
+        mds_domain: str | None,
+        *,
+        expected: Expected = UNCHECKED,
+    ) -> None:
         """Set (or clear, with ``None``) which MDS Domain/CMA a firewall
         lives in. Called at discovery-import time (kind-gated in
         services/prov_ops.py, same as set_cluster_name) and by the Firewalls
         panel's edit modal domain dropdown for manual correction. Rebuilds
         the registry, matching every other mutation here."""
         self._require_env(environment)
+        self._check(environment, host_name, expected)
         if not self._store.set_firewall_mds_domain(environment, host_name, mds_domain):
             raise InventoryError(f"firewall {host_name!r} not found in environment {environment!r}")
         self._env_manager.rebuild()
+
+    def _check(self, environment: str, name: str, expected: Expected) -> None:
+        current = host_revision(self._store.get_firewall(environment, name))
+        check_revision(f"firewall {name!r}", current, expected)
 
     def _require_env(self, environment: str) -> None:
         if not self._store.environment_exists(environment):

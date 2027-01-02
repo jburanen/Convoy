@@ -133,9 +133,10 @@ def _fail(exc: Exception) -> typer.Exit:
 @token_app.command("create")
 def token_create(
     name: Annotated[str, typer.Argument(help="A name for what uses it, such as majakka.")],
-    scope: Annotated[TokenScope, typer.Option(help="read, or deploy to change things too.")] = (
-        TokenScope.READ
-    ),
+    scope: Annotated[
+        TokenScope,
+        typer.Option(help="read; deploy, to patch too; or manage, to set up Convoy too."),
+    ] = TokenScope.READ,
     expires_days: Annotated[
         int, typer.Option(min=0, max=3650, help="Days until it expires. 0: never.")
     ] = 365,

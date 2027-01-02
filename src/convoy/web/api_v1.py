@@ -7,7 +7,8 @@ a status code, and turning a field that is always there into one that may be nul
 
 Every route needs ``Authorization: Bearer <token>`` (api_tokens.py). The check
 is on the router, and goes by method: GET needs the scope ``read`` and anything
-else ``deploy``, so a new route can't be left open by forgetting to say so. It
+else ``deploy``, so a new route can't be left open by forgetting to say so. The
+setup of Convoy itself needs ``manage`` throughout (api_setup.py). The check
 applies even when the UI runs without authentication. The one exception is the
 upload itself, which takes a ticket (uploads.py).
 
@@ -34,6 +35,7 @@ from ..errors import OrchestratorError
 from ..flightcheck import FlightCheck
 from ..packages import PackageStore, package_kind
 from ..services.automation import (
+    CREDENTIAL_JOB_KINDS,
     PACKAGE_JOB_KINDS,
     AutomationService,
     Caller,
@@ -156,6 +158,7 @@ class JobOut(BaseModel):
     environment: str | None  # None, as host, for a job on a stored package
     host: str | None
     package: str | None
+    credential_set: str | None  # of a job that changed one
     status: JobStatus
     finished: bool
     status_text: str | None
@@ -193,7 +196,7 @@ class UploadOut(BaseModel):
     job: JobOut | None  # of the upload this request_id already made
 
 
-async def _require_token(request: Request) -> None:
+async def authenticate(request: Request, wanted: TokenScope) -> None:
     scheme, _, value = request.headers.get("authorization", "").partition(" ")
     tokens: ApiTokenManager = request.app.state.api_tokens
     row: ApiTokenRow | None = None
@@ -205,12 +208,16 @@ async def _require_token(request: Request) -> None:
             detail="a valid API token is required",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    wanted = TokenScope.READ if request.method in ("GET", "HEAD") else TokenScope.DEPLOY
     if not TokenScope(row.scope).allows(wanted):
         raise HTTPException(
             status_code=403, detail=f"this API token can't do that: it needs the scope {wanted}"
         )
     request.state.api_token = row
+
+
+async def _require_token(request: Request) -> None:
+    reads = request.method in ("GET", "HEAD")
+    await authenticate(request, TokenScope.READ if reads else TokenScope.DEPLOY)
 
 
 def _token(request: Request) -> ApiTokenRow:
@@ -223,7 +230,12 @@ def _automation(request: Request) -> AutomationService:
     return service
 
 
+def _sees_setup(request: Request) -> bool:
+    return TokenScope(_token(request).scope).allows(TokenScope.MANAGE)
+
+
 Token = Annotated[ApiTokenRow, Depends(_token)]
+SeesSetup = Annotated[bool, Depends(_sees_setup)]
 Automation = Annotated[AutomationService, Depends(_automation)]
 
 
@@ -256,6 +268,7 @@ def _host_out(view: HostView) -> HostOut:
 
 def job_out(job: JobRecord) -> JobOut:
     on_package = job.kind in PACKAGE_JOB_KINDS  # its target is the file name
+    on_credentials = job.kind in CREDENTIAL_JOB_KINDS
     package: Any = job.params.get("package") or job.params.get("package_id")
     if on_package:
         package = job.target
@@ -263,8 +276,9 @@ def job_out(job: JobRecord) -> JobOut:
         id=job.id,
         kind=job.kind,
         environment=None if on_package else job.environment,
-        host=None if on_package else job.target,
+        host=None if on_package or on_credentials else job.target,
         package=str(package) if package else None,
+        credential_set=job.target if on_credentials else None,
         status=job.status,
         finished=job.status.is_terminal,
         status_text=job.status_text,
@@ -296,7 +310,7 @@ def _refused(exc: DeploymentRefused) -> JSONResponse:
 
 
 @contextmanager
-def _mapped(map_error: Callable[[OrchestratorError], HTTPException]) -> Iterator[None]:
+def mapped(map_error: Callable[[OrchestratorError], HTTPException]) -> Iterator[None]:
     try:
         yield
     except OrchestratorError as exc:
@@ -315,7 +329,7 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
     @router.get("/hosts")
     def hosts(automation: Automation, environment: str | None = None) -> list[HostOut]:
         """Every host with its last known state. Contacts none of them."""
-        with _mapped(map_error):
+        with mapped(map_error):
             return [_host_out(v) for v in automation.hosts(environment)]
 
     # -- packages ------------------------------------------------------------------
@@ -343,7 +357,7 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
     def keep(filename: str, body: KeepIn, token: Token, automation: Automation) -> JobOut:
         """Keep a package, or let the retention time run again. Answers with the
         finished job."""
-        with _mapped(map_error):
+        with mapped(map_error):
             return job_out(automation.keep_package(filename, body.keep, body.caller(token)))
 
     @router.post("/packages/{filename}/delete")
@@ -352,7 +366,7 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
     ) -> JobOut:
         """Delete a package from Convoy, not from any host. Answers with the
         finished job."""
-        with _mapped(map_error):
+        with mapped(map_error):
             return job_out(automation.delete_package(filename, (body or JobIn()).caller(token)))
 
     @router.post("/uploads")
@@ -364,7 +378,7 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
         tickets: UploadTickets = request.app.state.upload_tickets
         caller = body.caller(token)
         checked_filename(body.filename, map_error)
-        with _mapped(map_error):
+        with mapped(map_error):
             if job := automation.uploaded(body.filename, body.size, caller):
                 return UploadOut(ticket=None, expires_at=None, job=job_out(job))
         check_upload_size(body.size, store.directory)
@@ -382,7 +396,7 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
         body: CallerIn | None = None,
     ) -> HostOut:
         """Detect the host's state now. Takes as long as the host does."""
-        with _mapped(map_error):
+        with mapped(map_error):
             caller = (body or CallerIn()).caller(token)
             return _host_out(automation.refresh(environment, name, caller))
 
@@ -391,7 +405,7 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
         environment: str, name: str, body: ImportIn, token: Token, automation: Automation
     ) -> JobOut:
         """Copy a stored package to the host, ready to install. Restarts nothing."""
-        with _mapped(map_error):
+        with mapped(map_error):
             return job_out(
                 automation.import_package(environment, name, body.package, body.caller(token))
             )
@@ -402,7 +416,7 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
     ) -> JobOut:
         """Let the host get a package from Check Point's cloud itself, ready to
         install. Restarts nothing."""
-        with _mapped(map_error):
+        with mapped(map_error):
             return job_out(
                 automation.import_cloud(environment, name, body.package, body.caller(token))
             )
@@ -413,7 +427,7 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
     ) -> JobOut:
         """Upgrade the CPUSE Deployment Agent from a stored package. Restarts
         the agent, not the host."""
-        with _mapped(map_error):
+        with mapped(map_error):
             return job_out(
                 automation.upgrade_agent(environment, name, body.package, body.caller(token))
             )
@@ -427,7 +441,7 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
         body: JobIn | None = None,
     ) -> JobOut:
         """Let the CPUSE Deployment Agent update itself from Check Point's cloud."""
-        with _mapped(map_error):
+        with mapped(map_error):
             caller = (body or JobIn()).caller(token)
             return job_out(automation.update_agent_from_cloud(environment, name, caller))
 
@@ -442,7 +456,7 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
     ) -> InstallOut | JSONResponse:
         """A dry run says what would be refused or is worth knowing. A real one
         (202) starts the job, which may restart the host, or is refused (409)."""
-        with _mapped(map_error):
+        with mapped(map_error):
             try:
                 plan, job = automation.install(
                     environment,
@@ -470,7 +484,7 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
     ) -> InstallOut | JSONResponse:
         """As install: a dry run unless told otherwise. The host goes back to an
         earlier version, and may restart."""
-        with _mapped(map_error):
+        with mapped(map_error):
             try:
                 plan, job = automation.uninstall(
                     environment, name, body.package, body.caller(token), dry_run=body.dry_run
@@ -486,40 +500,53 @@ def build_router(map_error: Callable[[OrchestratorError], HTTPException]) -> API
     @router.get("/jobs")
     def jobs(
         automation: Automation,
+        setup: SeesSetup,
         limit: int = 50,
         environment: str | None = None,
         host: str | None = None,
         active: bool = False,
     ) -> list[JobOut]:
-        """Deployment and package jobs, the newest first, whoever started them."""
+        """Deployment and package jobs, the newest first, whoever started them.
+        With the scope ``manage``, also those that set up Convoy."""
         found = automation.jobs(
-            limit=max(1, min(limit, MAX_JOBS)), environment=environment, host=host, active=active
+            limit=max(1, min(limit, MAX_JOBS)),
+            environment=environment,
+            host=host,
+            active=active,
+            setup=setup,
         )
         return [job_out(j) for j in found]
 
     @router.get("/jobs/{job_id}")
-    def job(job_id: str, automation: Automation) -> JobOut:
-        with _mapped(map_error):
-            return job_out(automation.job(job_id))
+    def job(job_id: str, automation: Automation, setup: SeesSetup) -> JobOut:
+        with mapped(map_error):
+            return job_out(automation.job(job_id, setup=setup))
 
     @router.get("/jobs/{job_id}/events")
-    def events(job_id: str, automation: Automation, after: int = 0) -> list[EventOut]:
+    def events(
+        job_id: str, automation: Automation, setup: SeesSetup, after: int = 0
+    ) -> list[EventOut]:
         """The job's log, after the line with this ``seq``. A line that counts
         progress is rewritten in place, so read those again until it is done."""
-        with _mapped(map_error):
+        with mapped(map_error):
             return [
                 EventOut(seq=e.seq, ts=e.ts, level=e.level, message=e.message)
-                for e in automation.events(job_id, after)
+                for e in automation.events(job_id, after, setup=setup)
             ]
 
     @router.post("/jobs/{job_id}/cancel", status_code=202)
     def cancel(
-        job_id: str, token: Token, automation: Automation, body: CallerIn | None = None
+        job_id: str,
+        token: Token,
+        automation: Automation,
+        setup: SeesSetup,
+        body: CallerIn | None = None,
     ) -> JobOut:
         """Ask the job to stop at its next safe point. An install that has
         started on the host runs on. Refused (409) if the job is finished."""
-        with _mapped(map_error):
-            return job_out(automation.cancel(job_id, (body or CallerIn()).caller(token)))
+        with mapped(map_error):
+            caller = (body or CallerIn()).caller(token)
+            return job_out(automation.cancel(job_id, caller, setup=setup))
 
     # Last. Without it, an unknown path would fall through to the static UI,
     # past the token check.

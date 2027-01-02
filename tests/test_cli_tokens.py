@@ -63,3 +63,9 @@ def test_it_does_not_make_a_database_of_its_own(tmp_path: Path, config: Path) ->
     made = run.invoke(app, ["token", "create", "a"])
     assert made.exit_code == 1 and "start Convoy first" in made.stderr
     assert not (tmp_path / "state").exists()
+
+
+def test_manage(tmp_path: Path, config: Path) -> None:
+    store = Store(tmp_path / "state" / "orch.db")
+    assert run.invoke(app, ["token", "create", "m", "--scope", "manage"]).exit_code == 0
+    assert [t.scope for t in store.list_api_tokens()] == ["manage"]

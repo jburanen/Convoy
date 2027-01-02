@@ -3,7 +3,7 @@
   "short_name": "convoy",
   "long_name": "Convoy",
   "icon": "<path transform=\"scale(.75)\" stroke-width=\"2.4\" d=\"M16 1.5 27 5.5v8.2c0 8.1-4.7 13.9-11 16.8-6.3-2.9-11-8.7-11-16.8V5.5Z\"/><g transform=\"translate(6.75 6.75) scale(.4375)\" stroke-width=\"3.4\"><path d=\"M23 4v6h-6M1 20v-6h6\"/><path d=\"M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15\"/></g>",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Upload, import, install and uninstall hotfixes and upgrades on Check Point management servers and firewalls, through Convoy.",
   "capabilities": [
     "patching"
@@ -22,7 +22,7 @@
       "name": "token",
       "label": "API token",
       "type": "secret",
-      "help": "Made in Convoy with the button API tokens. With the scope Read, this plugin only shows things. With Deploy, it can change things too.",
+      "help": "Made in Convoy with the button API tokens. With the scope Read, this plugin only shows things. With Deploy, it can patch too. With Manage, administrators of Majakka can also set up Convoy here, with its hosts and credentials.",
       "max_length": 200
     },
     {
@@ -134,6 +134,45 @@
       "refresh_seconds": 15,
       "page": "job",
       "kind": "text"
+    },
+    {
+      "id": "environments",
+      "title": "Environments",
+      "description": "The environments of Convoy, for administrators.",
+      "min_width": 360,
+      "width": 12.0,
+      "fit": "height",
+      "actions": [
+        "open"
+      ],
+      "admin_only": true,
+      "page": "setup"
+    },
+    {
+      "id": "connect",
+      "title": "Connect",
+      "description": "What it takes until Convoy can patch the hosts.",
+      "min_width": 360,
+      "width": 12.0,
+      "fit": "height",
+      "actions": [
+        "said",
+        "api_access",
+        "repair_api"
+      ],
+      "admin_only": true,
+      "page": "environment"
+    },
+    {
+      "id": "setup",
+      "title": "Hosts and credentials",
+      "description": "The servers, firewalls and credential sets, for administrators.",
+      "min_width": 360,
+      "width": 12.0,
+      "height": 7.0,
+      "fit": "window",
+      "admin_only": true,
+      "page": "environment"
     }
   ],
   "pages": [
@@ -144,6 +183,15 @@
     {
       "id": "job",
       "title": "Deployment"
+    },
+    {
+      "id": "setup",
+      "title": "Setup of Convoy"
+    },
+    {
+      "id": "environment",
+      "title": "Environment",
+      "about": "name"
     }
   ],
   "drawers": [
@@ -175,6 +223,76 @@
       "actions": [
         "agent"
       ]
+    },
+    {
+      "id": "environment",
+      "title": "Environment",
+      "actions": [
+        "save_environment",
+        "delete_environment"
+      ],
+      "admin_only": true
+    },
+    {
+      "id": "host",
+      "title": "Host in Convoy",
+      "actions": [
+        "save_host",
+        "delete_host",
+        "host_key",
+        "bootstrap_firewall"
+      ],
+      "admin_only": true
+    },
+    {
+      "id": "credentials",
+      "title": "Credential set",
+      "actions": [
+        "save_credentials",
+        "default_credentials",
+        "delete_credentials"
+      ],
+      "admin_only": true
+    },
+    {
+      "id": "bootstrap",
+      "title": "Make an account on a server of",
+      "actions": [
+        "bootstrap"
+      ],
+      "admin_only": true
+    },
+    {
+      "id": "primary",
+      "title": "Connect the primary server of",
+      "actions": [
+        "connect_primary"
+      ],
+      "admin_only": true
+    },
+    {
+      "id": "smart1cloud",
+      "title": "Connect Smart-1 Cloud for",
+      "actions": [
+        "connect_cloud"
+      ],
+      "admin_only": true
+    },
+    {
+      "id": "discover",
+      "title": "Discover in",
+      "actions": [
+        "discover"
+      ],
+      "admin_only": true
+    },
+    {
+      "id": "found",
+      "title": "Found in",
+      "actions": [
+        "add_found"
+      ],
+      "admin_only": true
     }
   ],
   "actions": [
@@ -336,6 +454,96 @@
       "short_name": "cancel",
       "name": "Cancel a job of Convoy",
       "description": "Ask Convoy to stop a job at its next safe point."
+    },
+    {
+      "short_name": "open",
+      "name": "Open an environment of Convoy",
+      "description": "Go to the setup of an environment."
+    },
+    {
+      "short_name": "said",
+      "name": "Show what Convoy said",
+      "description": "The warnings of Convoy about the last look at a server."
+    },
+    {
+      "short_name": "api_access",
+      "name": "Check the Management API",
+      "description": "Let Convoy look whether it can reach the Management API of the primary server."
+    },
+    {
+      "short_name": "repair_api",
+      "name": "Open the Management API",
+      "description": "Let others than the server itself use its Management API. Restarts that API."
+    },
+    {
+      "short_name": "save_environment",
+      "name": "Save an environment of Convoy",
+      "description": "Add an environment, or change its name, type or whether it stores credentials."
+    },
+    {
+      "short_name": "delete_environment",
+      "name": "Delete an environment of Convoy",
+      "description": "With its hosts and credential sets."
+    },
+    {
+      "short_name": "save_host",
+      "name": "Save a host in Convoy",
+      "description": "Add a management server or firewall to Convoy, or change one."
+    },
+    {
+      "short_name": "delete_host",
+      "name": "Remove a host from Convoy",
+      "description": "Nothing happens to the host itself."
+    },
+    {
+      "short_name": "host_key",
+      "name": "Accept a new host key",
+      "description": "Let Convoy accept the SSH key that a rebuilt host has."
+    },
+    {
+      "short_name": "bootstrap_firewall",
+      "name": "Make an account on a firewall",
+      "description": "Let Convoy make the account of its credential set, through the Management API."
+    },
+    {
+      "short_name": "save_credentials",
+      "name": "Save a credential set in Convoy",
+      "description": "Send credentials straight to Convoy, which encrypts them."
+    },
+    {
+      "short_name": "default_credentials",
+      "name": "Choose the credentials of new hosts",
+      "description": "Which credential set new hosts get."
+    },
+    {
+      "short_name": "delete_credentials",
+      "name": "Delete a credential set from Convoy",
+      "description": "What used it cannot be deployed to until it has another."
+    },
+    {
+      "short_name": "bootstrap",
+      "name": "Make an account on a management server",
+      "description": "Let Convoy make the account that it will use."
+    },
+    {
+      "short_name": "connect_primary",
+      "name": "Connect a primary server",
+      "description": "Let Convoy make an API key on the primary management server."
+    },
+    {
+      "short_name": "connect_cloud",
+      "name": "Connect Smart-1 Cloud",
+      "description": "Let Convoy log in to a tenant, and store its API key."
+    },
+    {
+      "short_name": "discover",
+      "name": "Discover hosts",
+      "description": "Let Convoy ask the primary server for other servers, or for firewalls."
+    },
+    {
+      "short_name": "add_found",
+      "name": "Add the hosts that were found",
+      "description": "Add those that were chosen to Convoy."
     }
   ],
   "sidebar": true,

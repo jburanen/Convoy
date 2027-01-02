@@ -28,6 +28,7 @@ from pydantic import BaseModel, SecretStr
 
 from .envcompat import compat_env
 from .errors import CredentialError
+from .revisions import setup_change
 from .store import CredentialSetRow, Store
 
 MASTER_KEY_ENV = "CONVOY_MASTER_KEY"
@@ -140,6 +141,7 @@ class CredentialStore:
 
     # -- credential-set CRUD --------------------------------------------------
 
+    @setup_change
     def put_set(
         self,
         environment: str,
@@ -255,25 +257,27 @@ class CredentialStore:
         )
         if existing is not None:
             row.id = existing.id  # preserve id so server assignments survive
-        return self._info(self._store.upsert_credential_set(row))
+        return self.info_of(self._store.upsert_credential_set(row))
 
     def list_sets(self, environment: str) -> list[CredentialSetInfo]:
-        return [self._info(r) for r in self._store.list_credential_sets(environment)]
+        return [self.info_of(r) for r in self._store.list_credential_sets(environment)]
 
     def get_info(self, environment: str, name: str) -> CredentialSetInfo | None:
         """Secret-free lookup by name, or None if it doesn't exist — used to
         decide add vs edit before submitting a cred.add/cred.edit job."""
         row = self._store.get_credential_set_by_name(environment, name)
-        return None if row is None else self._info(row)
+        return None if row is None else self.info_of(row)
 
     def set_name(self, set_id: str) -> str | None:
         """Name of a set by id (secret-free), or None if it no longer exists."""
         row = self._store.get_credential_set(set_id)
         return None if row is None else row.name
 
+    @setup_change
     def delete_set(self, environment: str, name: str) -> bool:
         return self._store.delete_credential_set(environment, name)
 
+    @setup_change
     def set_default(self, environment: str, name: str) -> bool:
         """Make ``name`` the environment's default set (clears any previous one).
         Returns False if the set doesn't exist."""
@@ -332,7 +336,7 @@ class CredentialStore:
         )
 
     @staticmethod
-    def _info(row: CredentialSetRow) -> CredentialSetInfo:
+    def info_of(row: CredentialSetRow) -> CredentialSetInfo:
         ssh_auth = (
             "password"
             if row.ssh_password_ct is not None

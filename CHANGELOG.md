@@ -9,6 +9,27 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.10.0
+
+**Convoy can be set up through the API**, from an empty one to the first dry run
+of an install. The database stays at schema v38.
+
+- **New token scope: Manage**, above Deploy. It covers environments, servers and
+  firewalls, discovery, credential sets, connecting the primary server, accounts on
+  hosts, Smart-1 Cloud, and accepting a changed host key. Existing tokens don't get
+  it: make a new one. See [the API reference](docs/api.md#setting-up-convoy).
+- Secrets only go in. No answer, error or job log has one.
+- **Nobody's change is lost unseen.** If someone else changed an environment, host
+  or credential set since you opened it, saving is refused, in the API and in the
+  web UI. Reload, and change it again.
+- **The Majakka plugin (0.4.0) has pages for all of this**, for administrators of
+  Majakka and only with a Manage token. It needs Convoy 1.10.0 for them, and still
+  works with 1.9 for the rest. Update it before you give it a Manage token: 0.3.0
+  takes that for a Read token.
+
+Fixed: **renaming an environment removed all its firewalls from Convoy.** They now
+move along.
+
 ## v1.9.1
 
 **The Majakka plugin (0.3.0) covers everyday patching.** It needs

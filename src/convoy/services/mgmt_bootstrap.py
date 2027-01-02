@@ -48,7 +48,7 @@ from ..errors import JobError, ProvisioningError
 from ..inventory import Host, Role
 from ..jobs import JobContext, JobRunner
 from ..reporting import get_logger
-from ..store import JobRecord, Store, new_id
+from ..store import JobRecord, RequestKey, Store, new_id
 from ..transport.ssh import CommandResult, GaiaShell, run_breaking_config_lock
 from .common import EnvironmentRegistry
 from .provisioning import REDACTED_HASH, render_gaia_user_commands
@@ -128,6 +128,7 @@ class MgmtBootstrapService:
         account_username: str,
         account_password: str,
         triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         connector = self._registry.get(environment)  # raises for an unknown env
         if connector.api_only:
@@ -181,6 +182,7 @@ class MgmtBootstrapService:
                 job_id=job_id,
                 triggered_by=triggered_by,
                 locks=locks,
+                request=request,
             )
         except Exception:
             self._vault.discard(job_id)

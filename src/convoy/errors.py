@@ -117,6 +117,11 @@ class RepeatedRequestError(JobError):
         self.job_id = job_id
 
 
+class ItemChangedError(OrchestratorError):
+    """Something of the setup was changed or deleted since the caller read it
+    (revisions.py). Nothing was changed."""
+
+
 class PackageError(OrchestratorError):
     """Package store failure: bad upload, checksum mismatch, or missing file."""
 

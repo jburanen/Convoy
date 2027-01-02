@@ -112,6 +112,10 @@ your security estate.
 - A **Deploy** token can install and uninstall on, and so reboot, every host in
   every environment that stores credentials. It can also upload and delete
   packages. Use **Read** where that is enough.
+- A **Manage** token can also change environments, hosts and stored credentials, and
+  so point Convoy at another address. It can't read a stored secret, but treat it
+  like an administrator's login. Make one only for a tool that sets up Convoy, and
+  replace it with a Deploy token when that is done.
 - Make one token per tool, and give it an expiry. Anyone who can sign in can
   create and revoke tokens.
 - Tokens don't depend on the account that made them. Revoke them yourself when

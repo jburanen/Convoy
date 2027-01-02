@@ -1,6 +1,6 @@
 # The API: `/api/v1`
 
-For systems that do Convoy's daily work. Everything runs through the same jobs,
+For systems that do Convoy's daily work, or set it up. Everything runs through the same jobs,
 locks and limits as in the web UI, whoever starts it.
 
 ## Tokens
@@ -11,8 +11,16 @@ Create one with the **API tokens** button, or on the host:
 docker exec convoy convoy token create majakka --scope deploy --expires-days 365
 ```
 
-Send it as `Authorization: Bearer <token>`. A GET needs the scope `read`. Everything
-else needs `deploy`. Web sessions don't work here, and tokens work nowhere else.
+Send it as `Authorization: Bearer <token>`. Web sessions don't work here, and tokens
+work nowhere else. Each scope includes the one above it:
+
+| Scope | |
+|---|---|
+| `read` | Every GET, except those of the setup |
+| `deploy` | Also everything that changes a host or a package |
+| `manage` | Also [the setup](#setting-up-convoy): environments, hosts and credentials |
+
+A token keeps the scope that it was made with. For another one, make a new token.
 
 ## What stays the same
 
@@ -75,6 +83,54 @@ from the host's own `flight_checks`, to compare before and after.
   doesn't use up its id. Ids belong to the token's name and are kept as long as
   the job.
 
+## Setting up Convoy
+
+With the scope `manage`, and only with that, also for a GET. All of these are below
+`/setup/environments`:
+
+| | |
+|---|---|
+| `GET`, `POST` | List the environments, or add one: `{"name", "type", "store_credentials"}`. Types: `sms`, `mds`, `smart1cloud` |
+| `GET /{environment}` | All of it: its servers, firewalls, credential sets and who uses them, and Smart-1 Cloud |
+| `POST …/rename`, `…/type` | `{"name"}`, `{"type"}` |
+| `POST …/credential-storage` | `{"enabled"}`. **`false` deletes its credential sets** |
+| `POST …/delete` | With everything in it |
+| `POST …/servers`, `…/firewalls` | Add or change one: `{"name", "address", "role", …}`. What you leave out of an existing one stays |
+| `POST …/servers/{name}/delete`, `…/firewalls/{name}/delete` | Remove it from Convoy |
+| `POST …/hosts/{name}/accept-host-key` | `{"confirmed": true}` forgets the SSH key of a host that was rebuilt. The next key it shows is accepted |
+| `POST …/credential-sets` | Add or change one: `{"name", "ssh_username", "ssh_password" or "ssh_private_key", "expert_password", "api_key"}`. A secret you leave out stays |
+| `POST …/credential-sets/{name}/default`, `…/delete` | New hosts get the default one |
+| `POST …/bootstrap-server` | Make Convoy's account on a management server, with an existing login that isn't stored |
+| `POST …/connect-primary` | Make a Management API key on the primary, and store it in a credential set |
+| `GET …/api-access` | Whether the Management API can be reached |
+| `POST …/api-access/repair` | `{"confirmed": true}` lets it answer others than the server itself. **Restarts that API** |
+| `POST …/smart1cloud` | `{"maas_prefix", "tenant_uuid", "api_key"}` |
+| `POST …/discover` | Other management servers that the primary knows. Adds nothing |
+| `GET …/domains` | The domains of a Multi-Domain server |
+| `POST …/discover-firewalls` | The firewalls it knows. Multi-Domain needs a `domain`. Adds nothing |
+| `POST …/firewalls/{name}/bootstrap` | `{"confirmed": true}` makes the account of its credential set, through the Management API |
+
+**Secrets only go in.** No answer has one, only whether it is set. That goes for
+errors and job logs too.
+
+**Send back the `revision` of what you change**, as you read it. If someone changed
+it since, in the API or in the web UI, the answer is 409 and nothing is saved: read
+it again. Without a `revision`, a server, firewall or credential set can only be
+added. The revision of an environment also changes when something in it comes or
+goes.
+
+**What answers with a job can still have failed.** Servers, firewalls, credential
+sets and Smart-1 Cloud answer 200 with a finished job: look at its `status`. The
+ones with an account, `connect-primary` and `repair` answer 202, and go on.
+
+A repeated `request_id` returns the earlier job, also if the secrets in the request
+are others. Convoy can't compare them, as it doesn't keep them with the job.
+
+In an environment that doesn't store credentials, hosts can be managed but not
+deployed to from the API.
+
+Jobs of the setup are only shown to tokens with `manage`.
+
 ## Uploading a package
 
 A browser can send the file straight to Convoy, without seeing a token.
@@ -102,10 +158,10 @@ page does, with a certificate the browser trusts.
 |---|---|
 | 400 | The request can't be done, or the file isn't the one the ticket is for |
 | 401 | No valid token, or no valid ticket |
-| 403 | The token is Read only, or uploads from that page aren't allowed |
+| 403 | The scope of the token is too low, or uploads from that page aren't allowed |
 | 404 | No such environment, host, package or job |
 | 408 | The upload stood still |
-| 409 | Refused now: a blocker, a busy host, no stored login, a finished job, or an id already used |
+| 409 | Refused now: changed by someone else since you read it, a blocker, a busy host, no stored login, a finished job, or an id already used |
 | 413, 507 | The package is too large, or the disk is too full |
 | 502 | The host could not be reached |
 | 503 | The credential store is locked |
