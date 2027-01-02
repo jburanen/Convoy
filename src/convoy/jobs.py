@@ -22,7 +22,7 @@ from typing import Any
 from .concurrency import Caps, Lock, explain_conflict, host_lock, lock_order
 from .errors import JobConflictError, JobError
 from .reporting import get_logger
-from .store import JobEvent, JobRecord, JobStatus, Store
+from .store import JobEvent, JobRecord, JobStatus, RequestKey, Store
 
 logger = get_logger(__name__)
 
@@ -148,6 +148,7 @@ class JobRunner:
         job_id: str | None = None,
         triggered_by: str | None = None,
         locks: Iterable[Lock] | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """Persist a PENDING job and wake the runner. Returns immediately.
 
@@ -160,7 +161,8 @@ class JobRunner:
         credentials) *before* the job becomes claimable, closing the race where
         the runner would start it before that state exists. ``triggered_by`` is
         the logged-in username (None when auth is off), recorded for the Jobs
-        tab's User column/filter."""
+        tab's User column/filter. ``request`` is recorded with the job; if it
+        already has one, RepeatedRequestError is raised and nothing starts."""
         if kind not in self._handlers:
             raise JobError(f"no handler registered for job kind {kind!r}")
         fields: dict[str, Any] = dict(
@@ -176,9 +178,9 @@ class JobRunner:
             locks = [host_lock(environment, target)] if target else []
         fields["locks"] = sorted(set(locks), key=lock_order)
         job = JobRecord(**fields)
-        conflict = self._store.insert_job_unless_conflict(job)
+        conflict = self._store.insert_job_unless_conflict(job, request)
         if conflict is not None:
-            raise JobConflictError(_conflict_message(*conflict))
+            raise JobConflictError(conflict_message(*conflict))
         self._notify()
         logger.info(
             "job submitted", job_id=job.id, kind=kind, target=target, environment=environment
@@ -301,7 +303,7 @@ class JobRunner:
                     logger.warning("job finalizer failed", job_id=job.id, error=str(exc))
 
 
-def _conflict_message(blocker: JobRecord, lock: Lock) -> str:
+def conflict_message(blocker: JobRecord, lock: Lock) -> str:
     status = blocker.status.value
     kind, _, rest = lock.key.partition(":")
     if kind == "host":

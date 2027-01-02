@@ -14,6 +14,7 @@ from convoy.store import (
     JobRecord,
     JobStatus,
     PackageRecord,
+    RequestKey,
     ServerStateRow,
     SessionRow,
     Store,
@@ -719,6 +720,29 @@ def test_v34_database_renames_the_remaining_underscored_job_kinds(tmp_path: Path
     store = Store(path)
     for i, new in enumerate(renames.values()):
         assert store.get_job(f"j{i}").kind == new
+
+
+def test_v37_database_keeps_its_api_tokens(tmp_path: Path) -> None:
+    """As v1.8.0 left it: that version was on main, so such a database may exist."""
+    import sqlite3
+
+    path = tmp_path / "orch.db"
+    conn = sqlite3.connect(path)
+    for script in _MIGRATIONS[:37]:
+        conn.executescript(script)
+    conn.execute("PRAGMA user_version = 37")
+    conn.execute(
+        "INSERT INTO api_tokens VALUES"
+        " ('t1', 'majakka', 'hash', 'deploy', 'admin', '2026-12-31T00:00:00+00:00', NULL, NULL)"
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    assert [t.name for t in store.list_api_tokens()] == ["majakka"]
+    key = RequestKey("majakka", "r-1", "f")
+    store.insert_job(JobRecord(kind="cpuse.import"), key)
+    assert store.find_requested_job(key) is not None
 
 
 def test_job_kinds_are_short_and_have_no_underscores() -> None:

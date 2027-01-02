@@ -4,6 +4,10 @@
 # passes `-f docker-compose.dev.yml` on every compose call. Use this when you are
 # testing the source; docker-compose.yml is the file end users run, and pulls a
 # published image instead of building one.
+# The project name, which Compose wants in lowercase. Without it, Compose uses the
+# name of the folder.
+name: convoy
+
 services:
   web:
     build: .

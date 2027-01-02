@@ -1,5 +1,12 @@
 # Set CONVOY_TAG (in .env or the shell) to pin a published release instead of
 # :latest. To run from source, see docker-compose.dev.yml and scripts/deploy.sh.
+
+# The project name, which Compose wants in lowercase. It is also part of the real
+# name of the data volume below (convoy_convoy-data). Up to v1.7.3 that was the
+# name of the folder: if yours isn't "convoy", set COMPOSE_PROJECT_NAME=<folder>
+# in .env before you update, or Convoy starts with a new, empty volume.
+name: convoy
+
 services:
   web:
     image: ghcr.io/jburanen/convoy:${CONVOY_TAG:-latest}

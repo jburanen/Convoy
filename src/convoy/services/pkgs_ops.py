@@ -21,7 +21,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..packages import PackageStore
-from ..store import JobRecord, JobStatus, Store, utcnow
+from ..store import JobRecord, JobStatus, RequestKey, Store, utcnow
 
 JOB_UPLOAD = "pkgs.upload"
 JOB_KEEP = "pkgs.keep"
@@ -40,11 +40,18 @@ class PackageJobService:
     # -- submit ---------------------------------------------------------------
 
     def submit_upload(
-        self, filename: str, staged_path: Path, *, triggered_by: str | None = None
+        self,
+        filename: str,
+        staged_path: Path,
+        *,
+        triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """``staged_path`` is a file already fully received and safely stored
         outside the request's own lifetime — see web/app.py."""
-        job = self._start(JOB_UPLOAD, target=filename, params={}, triggered_by=triggered_by)
+        job = self._start(
+            JOB_UPLOAD, target=filename, params={}, triggered_by=triggered_by, request=request
+        )
         try:
             with staged_path.open("rb") as fh:
                 rec = self._packages.add_stream(filename, fh)
@@ -59,7 +66,12 @@ class PackageJobService:
         return self._store.get_job(job.id)
 
     def submit_retention(
-        self, filename: str, pinned: bool, *, triggered_by: str | None = None
+        self,
+        filename: str,
+        pinned: bool,
+        *,
+        triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """Raises PackageError (404-mapped by the route) synchronously if the
         package doesn't exist — no job created for an obviously-doomed
@@ -67,7 +79,11 @@ class PackageJobService:
         self._packages.get(filename)
         kind = JOB_KEEP if pinned else JOB_NOTKEEP
         job = self._start(
-            kind, target=filename, params={"pinned": pinned}, triggered_by=triggered_by
+            kind,
+            target=filename,
+            params={"pinned": pinned},
+            triggered_by=triggered_by,
+            request=request,
         )
         try:
             rec = self._packages.set_pinned(filename, pinned)
@@ -76,9 +92,17 @@ class PackageJobService:
             self._fail(job, exc)
         return self._store.get_job(job.id)
 
-    def submit_delete(self, filename: str, *, triggered_by: str | None = None) -> JobRecord:
+    def submit_delete(
+        self,
+        filename: str,
+        *,
+        triggered_by: str | None = None,
+        request: RequestKey | None = None,
+    ) -> JobRecord:
         self._packages.get(filename)
-        job = self._start(JOB_DELETE, target=filename, params={}, triggered_by=triggered_by)
+        job = self._start(
+            JOB_DELETE, target=filename, params={}, triggered_by=triggered_by, request=request
+        )
         try:
             self._packages.delete(filename)
             self._succeed(job, f"deleted {filename}")
@@ -95,6 +119,7 @@ class PackageJobService:
         target: str,
         params: dict[str, object],
         triggered_by: str | None,
+        request: RequestKey | None,
     ) -> JobRecord:
         job = JobRecord(
             kind=kind,
@@ -104,7 +129,7 @@ class PackageJobService:
             status=JobStatus.RUNNING,
             started_at=utcnow(),
         )
-        self._store.insert_job(job)
+        self._store.insert_job(job, request)
         return job
 
     def _succeed(self, job: JobRecord, message: str) -> None:

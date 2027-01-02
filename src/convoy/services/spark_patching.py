@@ -82,7 +82,7 @@ from ..flightcheck import FlightCheck
 from ..inventory import Host
 from ..jobs import JobContext, JobRunner, JobTimedOut
 from ..packages import PackageStore, check_filename, package_kind
-from ..store import JobRecord, ServerStateRow, Store, utcnow
+from ..store import JobRecord, RequestKey, ServerStateRow, Store, utcnow
 from ..transport.ssh import (
     CommandResult,
     CommandRunner,
@@ -459,6 +459,7 @@ class SparkPatchingService:
         *,
         credentials: CredentialBundle | None = None,
         triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """Enqueue: bashUser on -> transfer the .img to /storage -> verify ->
         bashUser off. No confirmation gate — this only stores a file on the
@@ -483,6 +484,7 @@ class SparkPatchingService:
             params={"package": package_filename},
             credentials=credentials,
             triggered_by=triggered_by,
+            request=request,
             require_expert=True,
         )
 
@@ -496,6 +498,7 @@ class SparkPatchingService:
         flight_checks: Sequence[FlightCheck | str] = (),
         credentials: CredentialBundle | None = None,
         triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """Enqueue: expert mode -> upgrade_revert_image.sh ... upgrade safe,
         against a ``.img`` expected to already be staged in ``/storage`` by
@@ -542,6 +545,7 @@ class SparkPatchingService:
             },
             credentials=credentials,
             triggered_by=triggered_by,
+            request=request,
             require_expert=True,
         )
 

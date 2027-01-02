@@ -107,6 +107,25 @@ your security estate.
   with host firewall rules or network policy to the administrators who need it.
 - Keep the idle timeout (`CONVOY_SESSION_IDLE_MINUTES`) short.
 
+### Treat API tokens like passwords
+
+- A **Deploy** token can install and uninstall on, and so reboot, every host in
+  every environment that stores credentials. It can also upload and delete
+  packages. Use **Read** where that is enough.
+- Make one token per tool, and give it an expiry. Anyone who can sign in can
+  create and revoke tokens.
+- Tokens don't depend on the account that made them. Revoke them yourself when
+  that person leaves; a password change or LDAP removal does not.
+- Convoy stores only a hash, so a lost token can't be shown again. Revoke it and
+  make a new one.
+- Use HTTPS. Over HTTP, anyone on the network path can read the token.
+- Anyone who can run `docker exec` on the host can create tokens too.
+- The user name in "alice via majakka" is what the other system says. Convoy
+  can't check it. Trust it as far as you trust that system.
+- Set `CONVOY_MAJAKKA_URL` only if you use Majakka. Its pages may then send
+  package uploads to Convoy. Each needs a ticket for that one file, which works
+  once and within five minutes.
+
 ### Scope the device accounts Convoy uses
 
 - Give Convoy **dedicated** administrator accounts on your Gaia devices. Don't

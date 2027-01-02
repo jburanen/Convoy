@@ -90,6 +90,31 @@ CONVOY_SSL_KEYFILE=/certs/privkey.pem
 
 The UI is then served on **https://your-host:8080**; the session cookie is marked `Secure` automatically.
 
+### Automating with the API
+
+Other tools can do Convoy's daily work through `/api/v1`: see **[the API reference](docs/api.md)**. Create a token with the **API tokens** button, or without the web UI:
+
+```bash
+docker exec convoy convoy token create majakka --scope deploy
+docker exec convoy convoy token list
+docker exec convoy convoy token revoke majakka
+```
+
+The token is shown once. Send it as `Authorization: Bearer <token>`. A **Read** token lists hosts, packages and jobs. A **Deploy** token can also refresh, import, install, uninstall, update the Deployment Agent, and upload, keep and delete packages, in every environment that stores credentials.
+
+```bash
+curl -H "Authorization: Bearer $CONVOY_TOKEN" https://convoy.example.lan:8080/api/v1/hosts
+
+# A dry run: reports blockers and warnings, and changes nothing.
+curl -H "Authorization: Bearer $CONVOY_TOKEN" -H "Content-Type: application/json" \
+  -d '{"package": "jhf.tgz"}' \
+  https://convoy.example.lan:8080/api/v1/environments/HQ/hosts/fw-01/install
+```
+
+Add `"dry_run": false` to install. **There is no further confirmation, and the host may reboot.** The answer has a job ID to follow at `/api/v1/jobs/<id>`.
+
+For [Majakka](https://github.com/jburanen/majakka) there is a ready-made plugin: see [its README](integrations/majakka/majakka_convoy/README.md).
+
 ### Hosting Behind a Reverse Proxy
 
 Hotfix and upgrade packages are often 2 GB or larger. nginx rejects request bodies over 1 MB by default (`413 Request Entity Too Large`), so raise that limit in the server/location block that proxies to Convoy:
@@ -112,7 +137,7 @@ Other proxies and load balancers have equivalent body-size and timeout limits.
 
 This tool has the capability to alter or negatively impact your management servers and firewalls, therefore there are project guidelines designed to limit your risk. These concepts are applied by both human and AI developers:  
 
-- **Confirmation-gates** — installs (which can reboot) and CDT fleet execute require an explicit operator confirmation. Delete actions require explicit operator confirmation.
+- **Confirmation-gates** — installs (which can reboot) and CDT fleet execute require an explicit operator confirmation. Delete actions require explicit operator confirmation. Over the API there is nobody to ask, so an install or uninstall is a dry run unless the request says otherwise, and is refused when it finds a blocker.
 - **Conflicting jobs are refused** — a job is refused, not queued, while another pending or running job holds the same host; while another member of its cluster (or, for management servers, any other management server in the environment) is installing or uninstalling; while it would restart or reboot the primary's Management API as another job uses it; or while the host is a candidate in a queued or running CDT prepare/execute. Unrelated jobs run in parallel: up to 8 at once, at most 3 package transfers, and at most `max_concurrent_firewalls` installs. A job over a limit waits as pending and says what it is waiting for.
 - **Cluster-aware ordering within a CDT run is operator-supplied, not tool-enforced** — the CDT candidates order *is* the rollout order, and standby-first sequencing is whatever you put in that list. The tool does **not** currently detect that two candidates are members of the same cluster, and does not stagger or health-gate between them. Order the list yourself.
 - **Detected state, not assumed** — the UI reflects live `show installer packages`, uploads are checksum-verified, and free space is checked before import.
@@ -120,7 +145,7 @@ This tool has the capability to alter or negatively impact your management serve
 - **No snapshots, no maintenance windows** — the tool does not take rollback snapshots and does not gate runs to an approved window. 
 - **Auditable** — tool actions and job results are tracked on the Jobs tab.
 
-> **Authorization model:** every authenticated user has full destructive authority over every environment — there are no roles or per-environment permissions. Under LDAP, that means **every member of `CONVOY_LDAP_REQUIRED_GROUP`** can patch, reboot, bootstrap admin accounts onto firewalls, and delete environments. Scope that group accordingly. Per-environment RBAC is a v2 item.
+> **Authorization model:** every authenticated user has full destructive authority over every environment — there are no roles or per-environment permissions. Under LDAP, that means **every member of `CONVOY_LDAP_REQUIRED_GROUP`** can patch, reboot, bootstrap admin accounts onto firewalls, and delete environments. Scope that group accordingly. API tokens are either Read or Deploy, and cover every environment too. Per-environment RBAC is a v2 item.
 
 > Prior to the v1 initial release a policy will be implemented to require code security review by an independent agentic analyst prior to release publication.
 

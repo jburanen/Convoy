@@ -18,8 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import shutil
-import uuid
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -45,7 +43,6 @@ from ..credentials import (
     JobCredentialVault,
     load_master_key,
 )
-from ..envcompat import compat_env
 from ..errors import (
     AuthError,
     CDTError,
@@ -60,10 +57,11 @@ from ..errors import (
 )
 from ..flightcheck import FlightCheck, checks_for_role
 from ..jobs import JobRunner
-from ..packages import PackageStore, check_filename
+from ..packages import PackageStore
 from ..release_check import ReleaseChecker
 from ..reporting import configure_logging, get_logger, resolve_log_level
 from ..services.api_access import ApiAccessService
+from ..services.automation import AutomationService
 from ..services.cdt_ops import CDTService
 from ..services.common import ClientFactory, EnvironmentRegistry
 from ..services.connect_primary import PrimaryConnectService
@@ -88,8 +86,19 @@ from ..services.provisioning import (
 from ..services.s1c import Smart1CloudService
 from ..services.spark_patching import SparkPatchingService
 from ..services.state_refresh import StateRefreshService
-from ..store import JobEvent, JobRecord, JobStatus, PackageRecord, Store, utcnow
+from ..store import (
+    ApiTokenRow,
+    JobEvent,
+    JobRecord,
+    JobStatus,
+    PackageRecord,
+    Store,
+    utcnow,
+)
 from ..transport.ssh import forget_host_key, set_known_hosts_path
+from . import uploads
+from .api_tokens import ApiTokenManager, TokenScope
+from .api_v1 import API_PREFIX, build_router
 from .auth import (
     ALLOW_NO_AUTH_ENV,
     BASIC_AUTH_DISABLE_ENV,
@@ -104,6 +113,14 @@ from .auth import (
     LoginThrottle,
     load_active_auth_settings,
 )
+from .uploads import (
+    UPLOAD_CHUNK,
+    UploadTickets,
+    build_upload_router,
+    check_upload_size,
+    checked_filename,
+    staging_path,
+)
 
 logger = get_logger(__name__)
 
@@ -113,17 +130,6 @@ _STATIC_DIR = Path(__file__).parent / "static"
 # JobRecord can carry up to 2 MB of captured install-log text, so "all" over a
 # year of retained history is an expensive response to rebuild on every poll.
 MAX_JOBS_PAGE = 500
-
-# Ceiling on one package upload. Check Point JHF bundles run to a few GB, so
-# this has to be generous — it exists to stop an unbounded or repeated upload
-# filling /data, which also holds the SQLite DB and the job archive, not to
-# second-guess a legitimate package. Overridable for deployments with unusually
-# large images.
-MAX_UPLOAD_BYTES = int(compat_env().get("CONVOY_MAX_UPLOAD_BYTES") or 16 * 1024**3)
-# Keep this much free beyond the incoming file, so an upload that just fits
-# doesn't leave the DB with nowhere to write.
-_UPLOAD_FREE_SPACE_MARGIN = 1 * 1024**3
-_UPLOAD_CHUNK = 1024 * 1024
 
 # How often the background reaper sweeps for expired packages.
 _REAP_INTERVAL_SECONDS = 3600.0
@@ -336,6 +342,12 @@ class CandidatesIn(OperationCredentials):
 
 class CredentialStorageIn(BaseModel):
     enabled: bool
+
+
+class ApiTokenIn(BaseModel):
+    name: str
+    scope: TokenScope = TokenScope.READ
+    expires_days: int | None = Field(default=None, ge=1, le=3650)  # None: until revoked
 
 
 class LoginIn(BaseModel):
@@ -748,6 +760,17 @@ def create_app(
         set_known_hosts_path(known_hosts)
         logger.info("ssh host-key pinning enabled", known_hosts=str(known_hosts))
 
+        app.state.api_tokens = ApiTokenManager(store)
+        app.state.automation = AutomationService(
+            registry=registry,
+            patching=service,
+            spark=spark_service,
+            agent=da_service,
+            packages=pkgs_jobs,
+            store=store,
+        )
+        app.state.upload_tickets = UploadTickets()
+        app.state.majakka_origin = cfg.majakka_origin
         app.state.store = store
         app.state.job_archive_path = str(cfg.paths.job_archive_path)
         app.state.packages = packages
@@ -881,12 +904,17 @@ def _register_auth_middleware(app: FastAPI) -> None:
     @app.middleware("http")
     async def _auth_guard(request: Request, call_next: RequestResponseEndpoint) -> Response:
         auth: AuthManager | None = getattr(request.app.state, "auth", None)
-        if auth is None or request.url.path in _PUBLIC_PATHS:
+        # The path that is routed on. Not request.url.path, which Starlette puts
+        # together with the client's Host header.
+        path: str = request.scope["path"]
+        # /api/v1 takes API tokens and upload tickets, never sessions, and checks
+        # them itself, also when authentication is off (see api_v1.py).
+        if auth is None or path in _PUBLIC_PATHS or path.startswith(API_PREFIX + "/"):
             return await call_next(request)
         token = request.cookies.get(SESSION_COOKIE_NAME)
         session = await run_in_threadpool(auth.validate, token) if token else None
         if session is None:
-            if request.url.path.startswith("/api/"):
+            if path.startswith("/api/"):
                 return JSONResponse({"detail": "authentication required"}, status_code=401)
             return RedirectResponse("/login.html", status_code=302)
         request.state.user = session.username
@@ -1190,6 +1218,45 @@ def _register_routes(app: FastAPI) -> None:
             path="/",
         )
         logger.info("basic-auth password changed; other sessions revoked", user=username)
+        return {"ok": True}
+
+    # -- API tokens (for /api/v1; managed here, by signed-in users only) ----------
+
+    def _api_tokens(request: Request) -> ApiTokenManager:
+        manager: ApiTokenManager = request.app.state.api_tokens
+        return manager
+
+    def _token_view(row: ApiTokenRow) -> dict[str, Any]:
+        return row.model_dump(mode="json", exclude={"token_hash"})
+
+    @app.get("/api/tokens")
+    def list_api_tokens(request: Request) -> list[dict[str, Any]]:
+        return [_token_view(row) for row in _api_tokens(request).list()]
+
+    @app.post("/api/tokens", status_code=201)
+    def create_api_token(body: ApiTokenIn, request: Request) -> dict[str, Any]:
+        """The only response that ever has the token itself."""
+        username = _current_user(request)
+        if username is None:
+            raise HTTPException(
+                status_code=409,
+                detail="API tokens require authentication: without it, anyone who can reach "
+                "this service could create one",
+            )
+        try:
+            token, row = _api_tokens(request).create(
+                body.name, body.scope, created_by=username, expires_days=body.expires_days
+            )
+        except AuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except StoreError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {**_token_view(row), "token": token}
+
+    @app.delete("/api/tokens/{token_id}")
+    def revoke_api_token(token_id: str, request: Request) -> dict[str, bool]:
+        if not _api_tokens(request).revoke(token_id, revoked_by=_current_user(request)):
+            raise HTTPException(status_code=404, detail="API token not found")
         return {"ok": True}
 
     # -- environments (create/edit; DB-backed, UI-managed) ----------------------
@@ -2329,10 +2396,7 @@ def _register_routes(app: FastAPI) -> None:
         # inside submit_upload -> add_stream, i.e. after the whole body had been
         # spooled by Starlette AND copied again to the staging path — so a
         # rejected filename still cost two full writes of a GB-scale file.
-        try:
-            check_filename(file.filename)
-        except PackageError as exc:
-            raise _map_error(exc) from exc
+        checked_filename(file.filename, _map_error)
 
         declared = request.headers.get("content-length")
         if declared is not None:
@@ -2340,25 +2404,7 @@ def _register_routes(app: FastAPI) -> None:
                 declared_size = int(declared)
             except ValueError:
                 raise HTTPException(status_code=400, detail="invalid Content-Length") from None
-            if declared_size > MAX_UPLOAD_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail=(
-                        f"upload is {declared_size} bytes, over the {MAX_UPLOAD_BYTES}-byte limit"
-                    ),
-                )
-            # /data also holds the SQLite DB (jobs, sessions, encrypted
-            # credentials) and the job archive, so filling it does not merely
-            # fail the upload — it starts failing session and job writes too.
-            free = shutil.disk_usage(packages.directory).free
-            if declared_size + _UPLOAD_FREE_SPACE_MARGIN > free:
-                raise HTTPException(
-                    status_code=507,
-                    detail=(
-                        f"not enough free space to accept this upload: {declared_size} bytes "
-                        f"incoming, {free} bytes free on the package volume"
-                    ),
-                )
+            check_upload_size(declared_size, packages.directory)
         # Stage to a stable path inside the package directory first — the
         # upload's bytes only exist for the lifetime of this request (Starlette
         # tears down its spooled temp file once the response is sent), so the
@@ -2367,17 +2413,19 @@ def _register_routes(app: FastAPI) -> None:
         # from this copy instead. Cleaned up here if anything goes wrong before
         # submit_upload takes ownership of it; that call cleans it up itself
         # once it does.
-        staged_path = packages.directory / f".upload-{uuid.uuid4().hex}"
+        staged_path = staging_path(packages.directory)
 
         def _stage() -> None:
             # Content-Length is whatever the client claimed, so the cap is
             # enforced again against the bytes actually arriving.
             written = 0
             with staged_path.open("wb") as out:
-                while chunk := file.file.read(_UPLOAD_CHUNK):
+                while chunk := file.file.read(UPLOAD_CHUNK):
                     written += len(chunk)
-                    if written > MAX_UPLOAD_BYTES:
-                        raise PackageError(f"upload exceeded the {MAX_UPLOAD_BYTES}-byte limit")
+                    if written > uploads.MAX_UPLOAD_BYTES:
+                        raise PackageError(
+                            f"upload exceeded the {uploads.MAX_UPLOAD_BYTES}-byte limit"
+                        )
                     out.write(chunk)
 
         try:
@@ -2729,6 +2777,10 @@ def _register_routes(app: FastAPI) -> None:
             )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
+
+    # -- automation API (token-authenticated; see api_v1.py) ---------------------
+    app.include_router(build_upload_router(API_PREFIX, _map_error))
+    app.include_router(build_router(_map_error))
 
     # -- static UI (mounted last so /api and /health win) -----------------------
     app.mount("/", StaticFiles(directory=_STATIC_DIR, html=True), name="static")

@@ -29,7 +29,7 @@ from ..errors import CredentialError, InventoryError, OrchestratorError, Transpo
 from ..inventory import FIREWALL_ROLES, MANAGEMENT_PLANE_ROLES, Host, Inventory, Role
 from ..jobs import JobCancelled, JobContext, JobRunner
 from ..reporting import get_logger
-from ..store import JobRecord, Store, new_id
+from ..store import JobRecord, RequestKey, Store, new_id
 from ..transport.ssh import CommandResult, GaiaSession, GaiaShell
 
 _MGMT_ROLES = MANAGEMENT_PLANE_ROLES
@@ -344,6 +344,7 @@ def submit_host_job(
     triggered_by: str | None = None,
     require_expert: bool = False,
     fleet: Sequence[HostFacts] = (),
+    request: RequestKey | None = None,
 ) -> JobRecord:
     """Validate credentials for a host job and enqueue it, holding the locks
     concurrency.plan_locks gives its kind (``fleet``: a CDT run's candidate
@@ -374,6 +375,7 @@ def submit_host_job(
             job_id=job_id,
             triggered_by=triggered_by,
             locks=locks,
+            request=request,
         )
     except Exception:
         vault.discard(job_id)

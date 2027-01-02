@@ -16,7 +16,6 @@ from convoy.credentials import MASTER_KEY_ENV
 from convoy.flightcheck import FlightCheck
 from convoy.release_check import ReleaseChecker
 from convoy.store import JobRecord, JobStatus
-from convoy.web import app as web_app
 from convoy.web.app import create_app
 from convoy.web.auth import AuthSettings
 
@@ -2101,7 +2100,7 @@ def test_upload_rejects_a_bad_filename_before_writing_anything(
 def test_upload_rejects_an_oversized_content_length(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(web_app, "MAX_UPLOAD_BYTES", 512)
+    monkeypatch.setattr("convoy.web.uploads.MAX_UPLOAD_BYTES", 512)
     resp = client.post(
         "/api/packages", files={"file": ("jhf.tgz", b"x" * 4096, "application/gzip")}
     )

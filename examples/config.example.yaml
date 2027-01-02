@@ -19,6 +19,10 @@ paths:
   packages_dir: packages        # uploaded package files
   inventory_path: inventory.yaml
 
+# Majakka's address, as its users open it: its pages may then upload packages to
+# Convoy with a ticket. $CONVOY_MAJAKKA_URL overrides it. Unset: no site may.
+# majakka_url: https://majakka.example.lan
+
 # Independent management environments: each has its own inventory of management
 # servers (firewalls are discovered per-environment via CDT) and its own
 # credential namespace. Packages and the database are shared. Omit this block

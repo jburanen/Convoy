@@ -104,6 +104,19 @@ class JobConflictError(JobError):
     running (same host, same cluster, the primary's Management API...)."""
 
 
+class RequestIdError(JobConflictError):
+    """A request id was sent again for something other than what it stands for."""
+
+
+class RepeatedRequestError(JobError):
+    """The request id already has a job. Carries its id: the caller's answer is
+    that job, not an error."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(f"this request already started job {job_id!r}")
+        self.job_id = job_id
+
+
 class PackageError(OrchestratorError):
     """Package store failure: bad upload, checksum mismatch, or missing file."""
 
