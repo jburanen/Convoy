@@ -14,6 +14,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -23,7 +24,7 @@ from pydantic import BaseModel, Field, computed_field
 
 from .concurrency import Caps, Lock, cap_reason, find_conflict, host_lock
 from .deployment_agent import da_build_from_filename
-from .errors import StoreError
+from .errors import RepeatedRequestError, RequestIdError, StoreError
 
 
 def utcnow() -> datetime:
@@ -105,6 +106,16 @@ class JobRecord(BaseModel):
         if self.locks:
             return self.locks
         return [host_lock(self.environment, self.target)] if self.target else []
+
+
+@dataclass(frozen=True)
+class RequestKey:
+    """A client's id for one request that starts a job (the automation API).
+    Sent again, it stands for the job that is already there."""
+
+    client: str  # the API token's name: two clients may pick the same id
+    request_id: str
+    fingerprint: str  # what was asked, so an id can't be reused for another thing
 
 
 class JobEvent(BaseModel):
@@ -716,6 +727,18 @@ _MIGRATIONS: tuple[str, ...] = (
         last_used_at TEXT
     );
     """,
+    # v38: the request ids of the automation API. A row is written with its job,
+    # in one transaction, and goes when the job is archived.
+    """
+    CREATE TABLE job_requests (
+        client      TEXT NOT NULL,
+        request_id  TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        job_id      TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+        PRIMARY KEY (client, request_id)
+    );
+    CREATE INDEX idx_job_requests_job ON job_requests (job_id);
+    """,
 )
 
 
@@ -1303,17 +1326,51 @@ class Store:
 
     # -- jobs ------------------------------------------------------------------
 
-    def insert_job(self, job: JobRecord) -> None:
+    def insert_job(self, job: JobRecord, request: RequestKey | None = None) -> None:
+        """Raises RepeatedRequestError if ``request`` already has a job."""
         with self._connect() as conn:
-            self._insert_job(conn, job)
+            conn.execute("BEGIN IMMEDIATE")
+            self._refuse_repeated(conn, request)
+            self._insert_job(conn, job, request)
 
-    def insert_job_unless_conflict(self, job: JobRecord) -> tuple[JobRecord, Lock] | None:
+    def find_requested_job(self, request: RequestKey) -> JobRecord | None:
+        """The job this request already started. Raises RequestIdError if the id
+        was used for something else."""
+        with self._connect() as conn:
+            job_id = self._requested_job_id(conn, request)
+        return None if job_id is None else self.get_job(job_id)
+
+    @staticmethod
+    def _requested_job_id(conn: sqlite3.Connection, request: RequestKey) -> str | None:
+        row = conn.execute(
+            "SELECT job_id, fingerprint FROM job_requests WHERE client = ? AND request_id = ?",
+            (request.client, request.request_id),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["fingerprint"] != request.fingerprint:
+            raise RequestIdError(
+                f"request id {request.request_id!r} was already used for a different request"
+            )
+        return str(row["job_id"])
+
+    def _refuse_repeated(self, conn: sqlite3.Connection, request: RequestKey | None) -> None:
+        if request is not None and (job_id := self._requested_job_id(conn, request)) is not None:
+            raise RepeatedRequestError(job_id)
+
+    def insert_job_unless_conflict(
+        self, job: JobRecord, request: RequestKey | None = None
+    ) -> tuple[JobRecord, Lock] | None:
         """Insert ``job`` unless one of its locks conflicts with a pending or
         running job's; then insert nothing and return (that job, the lock of
         ``job``'s that collided). The check and the insert share one write
-        transaction, so two requests racing for the same host can't both pass."""
+        transaction, so two requests racing for the same host can't both pass.
+
+        Raises RepeatedRequestError if ``request`` already has a job. That is
+        looked at first: a repeated request conflicts with its own job."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            self._refuse_repeated(conn, request)
             rows = conn.execute(
                 "SELECT * FROM jobs WHERE status IN (?, ?) ORDER BY created_at, rowid",
                 (JobStatus.PENDING.value, JobStatus.RUNNING.value),
@@ -1323,11 +1380,13 @@ class Store:
                 hit = find_conflict(job.locks, active.effective_locks())
                 if hit is not None:
                     return active, hit[0]
-            self._insert_job(conn, job)
+            self._insert_job(conn, job, request)
         return None
 
     @staticmethod
-    def _insert_job(conn: sqlite3.Connection, job: JobRecord) -> None:
+    def _insert_job(
+        conn: sqlite3.Connection, job: JobRecord, request: RequestKey | None = None
+    ) -> None:
         conn.execute(
             "INSERT INTO jobs (id, kind, target, environment, username, params, status,"
             " created_at, started_at, finished_at, error, cancel_requested, install_log, locks)"
@@ -1349,6 +1408,12 @@ class Store:
                 json.dumps([lock.to_json() for lock in job.locks]),
             ),
         )
+        if request is not None:
+            conn.execute(
+                "INSERT INTO job_requests (client, request_id, fingerprint, job_id)"
+                " VALUES (?, ?, ?, ?)",
+                (request.client, request.request_id, request.fingerprint, job.id),
+            )
 
     def set_status_text(self, job_id: str, text: str | None) -> None:
         """Overwrite the live headline status shown in the Jobs tab's Output

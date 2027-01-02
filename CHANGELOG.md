@@ -11,19 +11,42 @@ in the same commit as the fix and the version bump.
 
 ## v1.9.0
 
-**API for automation.** `/api/v1` lists hosts, packages and jobs, and can
-refresh a host, import a package, install it, and cancel a job. An install is a
-dry run unless the request says `"dry_run": false`. It is refused when the host
-is busy, the package isn't ready, or a cluster peer is down, and it warns about
-things like an active member or an old host state. CDT, uninstalls and Deployment
-Agent updates are not part of it.
+**Back up the data volume before you update.** The database moves to schema v38,
+and older versions refuse to open it. The only way back is a backup from before
+the update.
 
-**API tokens.** The new **API tokens** button creates and revokes them. A token
-has the scope Read or Deploy, an optional expiry, and works only on `/api/v1`.
-It is shown once and stored as a hash. Jobs it starts are recorded as
-`api:<token name>`. Sign-in must be on to create one.
+**If your folder isn't called `convoy`, set the project name before you update.**
+Both compose files now name the project `convoy`, where Compose used the name of
+the folder. The data volume has that name in it, so with the new
+`docker-compose.yml` another folder would get a new, empty volume. Add
+`COMPOSE_PROJECT_NAME=<name of the folder, in lowercase>` to `.env` to keep
+yours. `docker compose ls` shows the current name. `scripts/deploy.sh` needs
+nothing: it replaces the old container itself, and its data is in `./data`.
 
-**Majakka plugin.** `integrations/majakka` has a plugin for
+**New: an API for other systems.** Through `/api/v1`, other tools can do Convoy's
+daily work: list hosts, packages and jobs, refresh a host, import from Convoy or
+from Check Point's cloud, install, uninstall, update the Deployment Agent, keep
+and delete packages, and cancel jobs. CDT is not part of it. See
+[the API reference](docs/api.md).
+
+- Installing and uninstalling are a dry run unless the request says
+  `"dry_run": false`. They are refused when the host is busy, the package isn't
+  there, or a cluster peer is down.
+- A request can name the person behind it. Jobs then show "alice via majakka".
+  The name permits nothing.
+- A request can have an id. Sent again, it returns the job that is already there,
+  so a lost answer can't start an install twice.
+
+**New: API tokens.** Create and revoke them with the **API tokens** button, or with
+`docker exec convoy convoy token create`, `list` and `revoke`, which needs no web
+UI. A token has the scope Read or Deploy and an optional expiry, and works only
+on `/api/v1`. It is shown once and stored as a hash.
+
+**New: uploads from Majakka's pages.** With `CONVOY_MAJAKKA_URL` set, a browser can
+send a package straight to Convoy, with a ticket that works once, for one file,
+within five minutes. No other site is answered.
+
+**New: a Majakka plugin.** `integrations/majakka` has a plugin for
 [Majakka](https://github.com/jburanen/majakka) that imports and installs
 through the API, from a panel or in a workflow.
 

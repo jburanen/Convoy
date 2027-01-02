@@ -7,7 +7,9 @@ module only carries non-sensitive defaults and paths.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import AliasChoices, BaseModel, Field
@@ -20,6 +22,31 @@ from .errors import ConfigError
 # runtime via this environment variable (see Config.load); 0 disables expiry.
 PACKAGE_RETENTION_ENV = "CONVOY_PACKAGE_RETENTION_DAYS"
 DEFAULT_PACKAGE_RETENTION_DAYS = 30
+# The one web address whose pages may upload packages (see web/uploads.py).
+MAJAKKA_URL_ENV = "CONVOY_MAJAKKA_URL"
+
+
+def url_origin(url: str) -> str:
+    """The origin of ``url`` exactly as a browser sends it. Raises ConfigError."""
+    problem = ConfigError(f"not a web address like https://majakka.example.lan: {url!r}")
+    try:
+        found = urlsplit(url.strip())
+        port = found.port
+    except ValueError:
+        raise problem from None
+    host = found.hostname
+    if found.scheme not in _DEFAULT_PORTS or not host or not _HOST_RE.fullmatch(host):
+        raise problem
+    if found.username is not None or found.query or found.fragment:
+        raise problem
+    if ":" in host:
+        host = f"[{host}]"
+    default = port is None or port == _DEFAULT_PORTS[found.scheme]
+    return f"{found.scheme}://{host}" if default else f"{found.scheme}://{host}:{port}"
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+_HOST_RE = re.compile(r"[a-z0-9._-]+|[0-9a-f:.]+")  # a name, or an IP address; no wildcard
 
 
 class DeploymentDefaults(BaseModel):
@@ -89,6 +116,11 @@ class Config(BaseModel):
     # Overridable at runtime via $CONVOY_PACKAGE_RETENTION_DAYS (see load()).
     package_retention_days: int = Field(default=DEFAULT_PACKAGE_RETENTION_DAYS, ge=0)
 
+    # Majakka's address, as its users open it. Its pages may then upload packages
+    # to /api/v1/uploads with a ticket; no other site's may. None: no site's.
+    # Overridable at runtime via $CONVOY_MAJAKKA_URL (see load()).
+    majakka_url: str | None = None
+
     # Independent management environments. Empty → one implicit "default"
     # environment backed by paths.inventory_path (backward compatible).
     environments: list[EnvironmentDef] = Field(default_factory=list)
@@ -97,6 +129,10 @@ class Config(BaseModel):
     # config, but no code ever consulted it — no run was ever gated on a window.
     # Removed for the same reason as the defaults above; re-add it with the
     # enforcement, not before.
+
+    @property
+    def majakka_origin(self) -> str | None:
+        return url_origin(self.majakka_url) if self.majakka_url else None
 
     def resolved_environments(self) -> list[EnvironmentDef]:
         if self.environments:
@@ -111,8 +147,8 @@ class Config(BaseModel):
         """Load config from YAML, falling back to built-in defaults.
 
         Resolution order: explicit ``path`` → ``$CONVOY_CONFIG`` → defaults.
-        ``$CONVOY_PACKAGE_RETENTION_DAYS`` overrides the retention window on
-        top of whichever config was loaded.
+        ``$CONVOY_PACKAGE_RETENTION_DAYS`` and ``$CONVOY_MAJAKKA_URL`` override
+        whichever config was loaded.
 
         Relative ``paths.*`` / ``environments[].inventory`` entries are anchored
         to the config file's own directory, not the process's current working
@@ -139,6 +175,8 @@ class Config(BaseModel):
             cfg = cls.model_validate(data)
             _anchor_relative_paths(cfg, base_dir=p.resolve().parent)
         _apply_retention_override(cfg)
+        cfg.majakka_url = compat_env().get(MAJAKKA_URL_ENV) or cfg.majakka_url
+        _ = cfg.majakka_origin  # a wrong address stops the start, not the first upload
         return cfg
 
 

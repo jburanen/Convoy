@@ -64,7 +64,7 @@ class Package(BaseModel):
 class Job(BaseModel):
     id: str
     kind: str
-    environment: str
+    environment: str | None = None  # None, as host, for a job on a package of Convoy
     host: str | None = None
     package: str | None = None
     status: str

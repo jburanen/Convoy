@@ -37,6 +37,22 @@ fi
 
 cd "$(dirname "$0")/.."
 
+# The stack was named after its folder until v1.9.0 gave it a fixed project name.
+# Compose doesn't see a container of the old project, but its name is taken, so
+# `up` would fail. Only the container goes, and only one that was started from
+# this very checkout: ./data is a bind mount and stays.
+remove_old_project() {
+  local label='{{ index .Config.Labels "com.docker.compose.project" }}|{{ index .Config.Labels "com.docker.compose.project.working_dir" }}'
+  local found
+  found="$(docker inspect --format "$label" convoy 2>/dev/null || true)"
+  if [ -n "$found" ] && [ "${found%%|*}" != "convoy" ] &&
+     { [ "${found#*|}" = "$(pwd)" ] || [ "${found#*|}" = "$(pwd -P)" ]; }; then
+    echo ">> replacing the container of the old project name '${found%%|*}'"
+    docker stop convoy >/dev/null
+    docker rm convoy >/dev/null
+  fi
+}
+
 RESET=0
 RESET_ALL=0
 CONFIRMED=0
@@ -91,6 +107,7 @@ if [ "$RESET" = "1" ]; then
   fi
 
   echo ">> stopping the stack (so nothing has ./data open while it's wiped)"
+  remove_old_project
   $COMPOSE down || true
 
   if [ "$RESET_ALL" = "1" ]; then
@@ -151,7 +168,9 @@ DEPLOY_UID="$(id -u)"
 DEPLOY_GID="$(id -g)"
 
 echo ">> build + (re)start"
-$COMPOSE up -d --build
+$COMPOSE build
+remove_old_project
+$COMPOSE up -d
 
 echo ">> wait for health"
 for i in $(seq 1 30); do

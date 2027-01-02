@@ -77,12 +77,15 @@ class PeerState:
 
 @dataclass(frozen=True)
 class InstallFacts:
-    """What is known about an install, without contacting the host."""
+    """What is known about an install, without contacting the host. Or about an
+    uninstall, which can take the host down in the same way."""
 
     host: str
     requested: str  # as the caller named the package
-    package: str | None  # the one it resolves to among those ready to install
-    ready: Sequence[str] = ()
+    package: str | None  # the one it resolves to among ``ready``
+    ready: Sequence[str] = ()  # ready to install; for an uninstall, what is installed
+    uninstall: bool = False
+    unsupported: str | None = None  # why this host can't do it at all
     checked_at: datetime | None = None  # when the host's state was last detected
     ping_ok: bool | None = None
     is_mgmt: bool = False
@@ -110,6 +113,9 @@ def assess_install(facts: InstallFacts, now: datetime) -> InstallAssessment:
     acts on, so what the UI shows by its picker and badges is said here."""
     blockers: list[str] = []
     warnings: list[str] = []
+    verb = "uninstalling" if facts.uninstall else "installing"
+    if facts.unsupported:
+        return InstallAssessment([facts.unsupported], [])
     if facts.credential_problem:
         blockers.append(facts.credential_problem)
     if facts.checked_at is None:
@@ -117,12 +123,16 @@ def assess_install(facts: InstallFacts, now: datetime) -> InstallAssessment:
     elif facts.package is None:
         ready = ", ".join(facts.ready) or "nothing"
         blockers.append(
-            f"{facts.requested!r} is not ready to install on {facts.host}: import it first "
+            f"{facts.requested!r} is not installed on {facts.host} (installed: {ready})"
+            if facts.uninstall
+            else f"{facts.requested!r} is not ready to install on {facts.host}: import it first "
             f"(ready now: {ready})"
         )
     if facts.conflict:
         blockers.append(facts.conflict)
 
+    if facts.uninstall:
+        warnings.append(f"uninstalling takes {facts.host} back to an earlier version")
     if facts.checked_at is not None and now - facts.checked_at > STALE_STATE:
         hours = int((now - facts.checked_at).total_seconds() // 3600)
         warnings.append(f"{facts.host} was last checked {hours} hours ago")
@@ -132,7 +142,7 @@ def assess_install(facts: InstallFacts, now: datetime) -> InstallAssessment:
         warnings.append("a management server may restart: its Management API stops meanwhile")
     if (facts.cluster_role or "").upper().startswith("ACTIVE"):
         warnings.append(
-            f"{facts.host} is the active member of its cluster: installing causes a failover"
+            f"{facts.host} is the active member of its cluster: {verb} causes a failover"
         )
     if facts.is_cluster_member and not facts.cluster:
         warnings.append(
@@ -146,7 +156,7 @@ def assess_install(facts: InstallFacts, now: datetime) -> InstallAssessment:
             warnings.append(f"the state of cluster peer {peer.name} is not known")
         elif role.startswith(_PEER_DOWN):
             blockers.append(
-                f"cluster peer {peer.name} is {peer.cluster_role}: installing on {facts.host} "
+                f"cluster peer {peer.name} is {peer.cluster_role}: {verb} on {facts.host} "
                 "could take the whole cluster down (if it has recovered, refresh it)"
             )
         elif not role.startswith(("ACTIVE", "STANDBY", "BACKUP")):

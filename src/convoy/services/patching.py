@@ -104,7 +104,7 @@ from ..hfconfig import HfConfig, extract_hf_config
 from ..inventory import Host
 from ..jobs import JobContext, JobRunner, JobTimedOut
 from ..packages import PackageStore
-from ..store import JobRecord, JobStatus, ServerStateRow, Store, utcnow
+from ..store import JobRecord, JobStatus, RequestKey, ServerStateRow, Store, utcnow
 from .common import (
     ClientFactory,
     EnvironmentRegistry,
@@ -623,6 +623,7 @@ class PatchingService:
         force_low_space: bool = False,
         credentials: CredentialBundle | None = None,
         triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """Enqueue: SFTP the stored package to the host + `installer import local`.
         ``force_low_space`` carries an operator's override past a disk-space
@@ -648,6 +649,7 @@ class PatchingService:
             params={"package": package_filename, "force_low_space": force_low_space},
             credentials=credentials,
             triggered_by=triggered_by,
+            request=request,
             # disk check (df) + sha1 verify + temp-file cleanup are bash-native
             require_expert=True,
         )
@@ -660,6 +662,7 @@ class PatchingService:
         *,
         credentials: CredentialBundle | None = None,
         triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """Enqueue: direct the host to fetch + `installer import` a package from
         Check Point's cloud repository by identifier. No local file or upload —
@@ -676,6 +679,7 @@ class PatchingService:
             params={"package_id": package_id},
             credentials=credentials,
             triggered_by=triggered_by,
+            request=request,
         )
 
     def submit_install(
@@ -689,6 +693,7 @@ class PatchingService:
         flight_checks: Sequence[FlightCheck | str] = (),
         credentials: CredentialBundle | None = None,
         triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """Enqueue verify+install of an imported package. ``confirmed`` must be
         True — installs can reboot a management server; the UI collects an
@@ -714,6 +719,7 @@ class PatchingService:
             },
             credentials=credentials,
             triggered_by=triggered_by,
+            request=request,
             require_expert=True,  # install-log capture (cat) is bash-native
         )
 
@@ -726,6 +732,7 @@ class PatchingService:
         confirmed: bool,
         credentials: CredentialBundle | None = None,
         triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """Enqueue an uninstall of a currently-installed package. ``confirmed``
         must be True — uninstalling can revert the host to a prior version and
@@ -749,6 +756,7 @@ class PatchingService:
             params={"package_id": package_id},
             credentials=credentials,
             triggered_by=triggered_by,
+            request=request,
         )
 
     # -- job handlers (async wrappers over blocking SSH work) ----------------------

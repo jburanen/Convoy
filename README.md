@@ -92,7 +92,15 @@ The UI is then served on **https://your-host:8080**; the session cookie is marke
 
 ### Automating with the API
 
-Other tools can deploy through `/api/v1`. Create a token with the **API tokens** button, and send it as `Authorization: Bearer <token>`. A **Read** token lists hosts, packages and jobs. A **Deploy** token can also refresh, import, install and cancel, in every environment that stores credentials.
+Other tools can do Convoy's daily work through `/api/v1`: see **[the API reference](docs/api.md)**. Create a token with the **API tokens** button, or without the web UI:
+
+```bash
+docker exec convoy convoy token create majakka --scope deploy
+docker exec convoy convoy token list
+docker exec convoy convoy token revoke majakka
+```
+
+The token is shown once. Send it as `Authorization: Bearer <token>`. A **Read** token lists hosts, packages and jobs. A **Deploy** token can also refresh, import, install, uninstall, update the Deployment Agent, and upload, keep and delete packages, in every environment that stores credentials.
 
 ```bash
 curl -H "Authorization: Bearer $CONVOY_TOKEN" https://convoy.example.lan:8080/api/v1/hosts
@@ -129,7 +137,7 @@ Other proxies and load balancers have equivalent body-size and timeout limits.
 
 This tool has the capability to alter or negatively impact your management servers and firewalls, therefore there are project guidelines designed to limit your risk. These concepts are applied by both human and AI developers:  
 
-- **Confirmation-gates** — installs (which can reboot) and CDT fleet execute require an explicit operator confirmation. Delete actions require explicit operator confirmation. Over the API there is nobody to ask, so an install is a dry run unless the request says otherwise, and is refused when it finds a blocker.
+- **Confirmation-gates** — installs (which can reboot) and CDT fleet execute require an explicit operator confirmation. Delete actions require explicit operator confirmation. Over the API there is nobody to ask, so an install or uninstall is a dry run unless the request says otherwise, and is refused when it finds a blocker.
 - **Conflicting jobs are refused** — a job is refused, not queued, while another pending or running job holds the same host; while another member of its cluster (or, for management servers, any other management server in the environment) is installing or uninstalling; while it would restart or reboot the primary's Management API as another job uses it; or while the host is a candidate in a queued or running CDT prepare/execute. Unrelated jobs run in parallel: up to 8 at once, at most 3 package transfers, and at most `max_concurrent_firewalls` installs. A job over a limit waits as pending and says what it is waiting for.
 - **Cluster-aware ordering within a CDT run is operator-supplied, not tool-enforced** — the CDT candidates order *is* the rollout order, and standby-first sequencing is whatever you put in that list. The tool does **not** currently detect that two candidates are members of the same cluster, and does not stagger or health-gate between them. Order the list yourself.
 - **Detected state, not assumed** — the UI reflects live `show installer packages`, uploads are checksum-verified, and free space is checked before import.

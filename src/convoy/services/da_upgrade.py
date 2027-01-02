@@ -72,7 +72,7 @@ from ..errors import (
 from ..inventory import Host, Role
 from ..jobs import JobContext, JobRunner
 from ..packages import PackageStore
-from ..store import JobRecord, Store
+from ..store import JobRecord, RequestKey, Store
 from .common import (
     EnvironmentRegistry,
     HostConnector,
@@ -147,6 +147,7 @@ class DeploymentAgentService:
         *,
         credentials: CredentialBundle | None = None,
         triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         connector = self.registry.get(environment)
         host = self._gaia_host(connector, host_name)
@@ -162,6 +163,7 @@ class DeploymentAgentService:
             params={"package": package_filename},
             credentials=credentials,
             triggered_by=triggered_by,
+            request=request,
             require_expert=True,  # every sk92449 step is an expert-mode command
         )
 
@@ -172,6 +174,7 @@ class DeploymentAgentService:
         *,
         credentials: CredentialBundle | None = None,
         triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """Enqueue ``installer agent update not-interactive`` — no package, no
         transfer; the host fetches the newest agent from Check Point's cloud."""
@@ -187,6 +190,7 @@ class DeploymentAgentService:
             params={},
             credentials=credentials,
             triggered_by=triggered_by,
+            request=request,
             # clish-only: the update command and the build reads both are.
         )
 

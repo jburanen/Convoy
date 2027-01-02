@@ -44,6 +44,10 @@ _JOBS = {
     "cpuse.dacloud": "Update the Deployment Agent",
     "spark.scp": "Copy firmware",
     "spark.install": "Install firmware",
+    "pkgs.upload": "Upload to Convoy",
+    "pkgs.keep": "Keep package",
+    "pkgs.notkeep": "Stop keeping package",
+    "pkgs.delete": "Delete package",
 }
 _STATUS = {
     "pending": ("Waiting", HealthStatus.UNKNOWN),
@@ -159,7 +163,7 @@ def _job_row(j: Job, deploys: bool) -> list[Cell | Button | str | datetime | Non
     return [
         j.created_at,
         job_name(j),
-        f"{j.environment}/{j.host}",
+        f"{j.environment}/{j.host}" if j.host else "",
         j.package or "",
         status,
         j.username or "",

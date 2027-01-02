@@ -3,8 +3,7 @@
 A token is for another system rather than a person, so it is separate from web
 sessions in both directions: a session cookie is not accepted on ``/api/v1``,
 and a token is not accepted anywhere else. That keeps environments,
-credentials, packages uploads and the tokens themselves out of its reach
-whatever its scope.
+credentials and the tokens themselves out of its reach whatever its scope.
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ _TOUCH_INTERVAL = timedelta(minutes=1)
 
 class TokenScope(StrEnum):
     READ = "read"  # hosts, packages, jobs and their logs
-    DEPLOY = "deploy"  # also refresh, import, install and cancel
+    DEPLOY = "deploy"  # also everything that changes a host or a package
 
     def allows(self, wanted: TokenScope) -> bool:
         return self is TokenScope.DEPLOY or wanted is TokenScope.READ
@@ -45,10 +44,11 @@ class ApiTokenManager:
     ) -> tuple[str, ApiTokenRow]:
         """The raw token, shown once and never stored, and its record."""
         name = name.strip()
-        if not _NAME_RE.match(name):
+        # Jobs run as "<user> via <token>": the name must not look like both.
+        if not _NAME_RE.match(name) or " via " in name:
             raise AuthError(
                 "a token name has up to 40 letters, digits, spaces, dots, hyphens or "
-                "underscores, and starts with a letter or digit"
+                "underscores, starts with a letter or digit, and has no ' via ' in it"
             )
         token = TOKEN_PREFIX + secrets.token_urlsafe(32)
         now = utcnow()
@@ -72,6 +72,15 @@ class ApiTokenManager:
         if row.last_used_at is None or now - row.last_used_at >= _TOUCH_INTERVAL:
             self._store.touch_api_token(row.id, now)
         return row
+
+    def still_allows(self, token: ApiTokenRow, wanted: TokenScope) -> bool:
+        """Is a token that was valid before neither revoked nor expired since?"""
+        row = self._store.get_api_token(token.token_hash)
+        return (
+            row is not None
+            and (row.expires_at is None or utcnow() < row.expires_at)
+            and TokenScope(row.scope).allows(wanted)
+        )
 
     def list(self) -> list[ApiTokenRow]:
         return self._store.list_api_tokens()
