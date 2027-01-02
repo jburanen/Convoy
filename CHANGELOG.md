@@ -9,6 +9,29 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.13.0
+
+**Bootstrapping makes up a strong password, and can take over an account that is
+already there**, in the web UI, the API and the Majakka plugin. The database stays
+at schema v38.
+
+- **Generated password:** leave the password empty, and Convoy makes up one of 24
+  characters and stores it in the credential set. It is never shown in Majakka or
+  the API.
+- **Accounts that exist:** Convoy looks for the account first, which changes nothing.
+  If it is there, or Convoy can't tell, you are warned and asked. Only then does it
+  reset the password, unlock the account and give it the admin role. Its user id,
+  home folder and shell stay. Before, the bootstrap of such an account failed.
+- Convoy refuses to take over the account that it signs in with.
+- API: `bootstrap-server` takes `claim`, and `bootstrap-server/check` tells whether
+  the account is there. Without `claim`, an existing account is left alone, and the
+  job fails.
+- **Majakka plugin 0.6.0:** to discover firewalls in a Multi-Domain environment, you
+  now choose the domain from a list, as in the web UI. The domain is no longer asked
+  for when you look for management servers.
+
+Bootstrapping with the plugin 0.6.0 needs Convoy 1.13.0, so update Convoy first.
+
 ## v1.12.0
 
 **Bootstrapping through the API or Majakka now works like in Convoy's web UI**: the

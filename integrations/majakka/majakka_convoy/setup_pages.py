@@ -315,13 +315,13 @@ def _port(value: int = 22) -> InputField:
     )
 
 
-def _secret(name: str, label: str, *, required: bool = False, help: str = "") -> InputField:
-    return InputField(
-        name=name, label=label, type=FieldType.SECRET, required=required, help=help, max_length=1000
-    )
+def _secret(name: str, label: str, **more: object) -> InputField:
+    return InputField(name=name, label=label, type=FieldType.SECRET, **{"max_length": 1000} | more)
 
 
-def _select(name: str, label: str, choices: dict[str, str], value: str, **more: str) -> InputField:
+def _select(
+    name: str, label: str, choices: dict[str, str], value: str, **more: object
+) -> InputField:
     return InputField(
         name=name, label=label, type=FieldType.SELECT, choices=choices, default=value, **more
     )
@@ -497,14 +497,23 @@ def bootstrap_drawer(setup: Setup, *, old: bool) -> DrawerContent:
     """``old``: Convoy is too old to store the account."""
     stores = setup.environment.store_credentials
     if old and stores:
-        why = "This needs Convoy 1.12.0 or later, which stores the account as a credential set."
+        why = "This needs Convoy 1.13.0 or later, which stores the account as a credential set."
         group = DrawerGroup(title="Server", parts=[Text(text=why)])
         return DrawerContent(name=setup.environment.name, columns=[[group]])
     primary = not setup.connected
     server = [_text("server", "Name", help="Of the primary server, as the management knows it.")]
     account = [
         _text("account_username", "Username", required=True),
-        _secret("account_password", "Password", required=True, help="At least 8 characters."),
+        _secret(
+            "account_password",
+            "Password",
+            required=not stores,
+            placeholder="Generated" if stores else "",
+            help="Leave it empty for a strong one that Convoy generates and stores. Otherwise at "
+            "least 8 characters."
+            if stores
+            else "At least 8 characters.",
+        ),
     ]
     if stores:
         help = "Of the credential set that Convoy stores this as. Empty: the username."
@@ -614,20 +623,23 @@ def smart1cloud_drawer(setup: Setup) -> DrawerContent:
     return DrawerContent(name=name, columns=[[group]], save=save)
 
 
-def discover_drawer(setup: Setup, domains: Sequence[str], chosen: str) -> DrawerContent:
+def discover_drawer(
+    setup: Setup, domains: Sequence[str], chosen: str, note: str = ""
+) -> DrawerContent:
+    """``note``: why there may be no ``domains``, or not all."""
     what = {"firewalls": "Firewalls", "servers": "Other management servers"}
     fields = [_select("what", "Look for", what, chosen if chosen in what else "firewalls")]
     if setup.environment.type == "mds":
-        help = "Only for firewalls. Leave it empty to first find out which there are."
-        if domains:
-            choices = {"": "Choose one"} | {d: d for d in domains}
-            fields.append(_select("domain", "In the domain", choices, "", help=help))
-        else:
-            fields.append(_text("domain", "In the domain", help=help))
+        choices = {"": "Choose one" if domains else "None to choose from"}
+        choices |= {d: d for d in domains}
+        fields.append(_select("domain", "Domain", choices, "", when={"what": "firewalls"}))
+    parts: list[Fields | Text] = [Fields(fields=fields)]
+    if note:
+        parts.append(warning(note[:1000]))
     group = DrawerGroup(
         title="Discover",
         hint="Convoy asks the primary server. It adds nothing: you choose from what it finds.",
-        parts=[Fields(fields=fields)],
+        parts=parts,
     )
     save = Button(
         action="discover",

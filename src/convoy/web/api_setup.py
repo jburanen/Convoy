@@ -24,6 +24,7 @@ from ..errors import OrchestratorError
 from ..inventory import FIREWALL_ROLES
 from ..services.discovery import DiscoveryResult
 from ..services.prov_ops import UNSET
+from ..services.provisioning import generate_password
 from ..services.setup import (
     EnvironmentType,
     EnvironmentView,
@@ -132,7 +133,8 @@ class BootstrapServerIn(JobIn):
     """``login_*`` is an account that the server has, used once and not stored.
     ``account_*`` is the one to make. With ``expert_password``, the server's, it is
     also stored as a credential set, called ``credential_set`` or else like the
-    account. Without ``account_*``, it is the account of that credential set."""
+    account, and gets a generated password if it has none here. Without
+    ``account_*``, it is the account of that credential set."""
 
     address: Name
     ssh_port: Port = 22
@@ -143,11 +145,12 @@ class BootstrapServerIn(JobIn):
     expert_password: Secret | None = None
     credential_set: Name | None = None
     credential_revision: str | None = None  # of a set to change. None: it is new
+    claim: bool = False  # if the account is there: take it over, and reset its password
 
     @model_validator(mode="after")
     def _one_account(self) -> BootstrapServerIn:
-        if (self.account_username is None) != (self.account_password is None):
-            raise ValueError("account_username and account_password go together")
+        if self.account_username is None and self.account_password is not None:
+            raise ValueError("account_password needs account_username")
         if self.account_username is None:
             if self.credential_set is None:
                 raise ValueError("give account_username and account_password, or credential_set")
@@ -155,19 +158,42 @@ class BootstrapServerIn(JobIn):
                 raise ValueError("without account_*, the credential_set is only read")
         elif self.expert_password is None and (self.credential_set or self.credential_revision):
             raise ValueError("storing the account as a credential set needs expert_password")
+        elif self.expert_password is None and self.account_password is None:
+            raise ValueError("a password is only generated if expert_password is there to store it")
         return self
 
     def account(self) -> NewAccount | str:
-        if self.account_username is None or self.account_password is None:
+        if self.account_username is None:
             return self.credential_set or ""
         expert = _plain(self.expert_password)
         return NewAccount(
             self.account_username,
-            self.account_password.get_secret_value(),
+            _plain(self.account_password) or generate_password(),
             expert,
             (self.credential_set or self.account_username) if expert else None,
             self.credential_revision,
         )
+
+
+class AccountCheckIn(CallerIn):
+    """As for ``BootstrapServerIn``, with one of the two last."""
+
+    address: Name
+    ssh_port: Port = 22
+    login_username: Name
+    login_password: Secret
+    account_username: Name | None = None
+    credential_set: Name | None = None
+
+    @model_validator(mode="after")
+    def _one_account(self) -> AccountCheckIn:
+        if (self.account_username is None) == (self.credential_set is None):
+            raise ValueError("give account_username or credential_set")
+        return self
+
+
+class AccountCheckOut(BaseModel):
+    exists: bool | None  # None: the server's answer does not say
 
 
 class ConnectPrimaryIn(PutJobIn):
@@ -566,9 +592,29 @@ def build_setup_router(map_error: Callable[[OrchestratorError], HTTPException]) 
                     login_username=body.login_username,
                     login_password=body.login_password.get_secret_value(),
                     account=body.account(),
+                    claim=body.claim,
                     caller=body.caller(token),
                 )
             )
+
+    @router.post(at + "/bootstrap-server/check")
+    def check_account(
+        environment: str, body: AccountCheckIn, token: Token, setup: Setup
+    ) -> AccountCheckOut:
+        """Whether the account is on the server already, so that a bootstrap needs
+        ``claim``. Signs in, changes nothing, and takes as long as the server does."""
+        with mapped(map_error):
+            exists = setup.account_exists(
+                environment,
+                address=body.address,
+                ssh_port=body.ssh_port,
+                login_username=body.login_username,
+                login_password=body.login_password.get_secret_value(),
+                account=body.account_username or body.credential_set or "",
+                stored=body.account_username is None,
+                caller=body.caller(token),
+            )
+        return AccountCheckOut(exists=exists)
 
     @router.post(at + "/connect-primary", status_code=202)
     def connect_primary(

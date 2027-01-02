@@ -500,9 +500,11 @@ class SetupService:
         login_username: str,
         login_password: str,
         account: NewAccount | str,
+        claim: bool,
         caller: Caller,
     ) -> JobRecord:
         """``account``: one to make, or the name of the credential set that has it.
+        ``claim``: if it is there already, take it over and reset its password.
 
         It is stored before the job starts, as in the web UI: once it is on the
         server, Convoy has it, however the job ends."""
@@ -513,6 +515,8 @@ class SetupService:
             asked.append(account.username)
             if account.save_as is not None:
                 asked += [account.save_as, account.revision]
+        if claim:
+            asked.append("claim")
         request = caller.request("bootstrap-server", *asked)
 
         def submit() -> JobRecord:
@@ -533,6 +537,7 @@ class SetupService:
                 return self._mgmt_bootstrap.submit_bootstrap(
                     environment,
                     ssh_port=ssh_port,
+                    claim=claim,
                     triggered_by=caller.name,
                     request=request,
                     **what,
@@ -545,6 +550,30 @@ class SetupService:
                 ) from exc
 
         return once(self._store, request, submit)
+
+    def account_exists(
+        self,
+        environment: str,
+        *,
+        address: str,
+        ssh_port: int,
+        login_username: str,
+        login_password: str,
+        account: str,
+        stored: bool,
+        caller: Caller,
+    ) -> bool | None:
+        """Blocking (SSH). ``stored``: ``account`` is the name of its credential set."""
+        username = self._stored_account(environment, account).username if stored else account
+        self._log("account check", caller, environment=environment, address=address)
+        return self._mgmt_bootstrap.account_exists(
+            environment,
+            address=address,
+            ssh_port=ssh_port,
+            login_username=login_username,
+            login_password=login_password,
+            account_username=username,
+        )
 
     def _stored_account(self, environment: str, name: str) -> NewAccount:
         self._storing(environment)

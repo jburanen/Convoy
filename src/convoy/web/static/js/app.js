@@ -2359,7 +2359,8 @@ function promptOverwriteChoice(username, existingName) {
   document.getElementById("prov-overwrite-hint").textContent =
     `The SSH username "${username}" is already stored in credential set "${existingName}". ` +
     "Overwrite that set with the new password, save these as a separate new entry, " +
-    "or skip saving entirely?";
+    "or skip saving entirely? If you overwrite it, Convoy uses the new password for every " +
+    "host with that set, so bootstrap those again too.";
   document.getElementById("prov-overwrite-modal").classList.remove("hidden");
   return new Promise((resolve) => { _provOverwriteResolve = resolve; });
 }
@@ -2447,6 +2448,25 @@ document.getElementById("prov-generate").addEventListener("click", (ev) => {
   }
 });
 
+// A strong password for an account whose password nobody has to know, as Convoy
+// stores it. The same rules as generate_password in services/provisioning.py.
+function generatePassword(length = 24) {
+  const letters = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ";
+  const chars = letters + "23456789" + "-_.+";
+  const pick = () => {
+    const limit = 256 - (256 % chars.length); // so that each is as likely
+    for (;;) {
+      const [n] = crypto.getRandomValues(new Uint8Array(1));
+      if (n < limit) return chars[n % chars.length];
+    }
+  };
+  for (;;) {
+    const made = Array.from({ length }, pick).join("");
+    if (letters.includes(made[0]) && /[a-z]/.test(made) && /[A-Z]/.test(made) &&
+        /[0-9]/.test(made) && /[-_.+]/.test(made)) return made;
+  }
+}
+
 // Render the commands, save the new account as a credential set when it can,
 // and show both in the panel. Returns { username, password, credStatus } for
 // the "Log in and run for me" option, which needs the password to run them;
@@ -2455,8 +2475,20 @@ async function generateBootstrapCommands() {
   const passwordInput = document.getElementById("prov-password");
   const expertInput = document.getElementById("prov-expert");
   const username = document.getElementById("prov-username").value.trim();
-  const password = passwordInput.value;
   const expertPassword = expertInput.value;
+  const generated = !passwordInput.value;
+  // Nobody sees a generated password, so it is only of use if Convoy stores it.
+  if (generated && !(currentEnv && storageEnabled() && expertPassword)) {
+    toast(
+      storageEnabled()
+        ? "Enter a password, or the expert password so that Convoy can store a generated one."
+        : "Enter a password: this environment doesn't store credentials, so Convoy can't " +
+          "generate one.",
+    );
+    (storageEnabled() ? document.getElementById("prov-expert") : passwordInput).focus();
+    return null;
+  }
+  const password = generated ? generatePassword() : passwordInput.value;
   // Credential-set label; defaults to the username when left blank.
   const credName = document.getElementById("prov-cred-name").value.trim() || username;
   try {
@@ -2468,12 +2500,16 @@ async function generateBootstrapCommands() {
       // applies unconditionally; there's nothing here for the operator to change.
       body: JSON.stringify({ username, password }),
     });
-    passwordInput.value = ""; // plaintext leaves the page as soon as possible
-    expertInput.value = "";
     // Save the same credentials to the table so the operator needn't re-enter them.
     const credStatus = await saveBootstrapCredential(
       credName, username, password, expertPassword,
     );
+    if (generated && !credStatus.ok) {
+      toast(`No commands: the generated password was not stored (${credStatus.reason}).`, "error");
+      return null;
+    }
+    passwordInput.value = ""; // plaintext leaves the page as soon as possible
+    expertInput.value = "";
     renderProvNotes(resp, credStatus);
     // Commands only (no comment lines).
     document.getElementById("prov-clish-output").textContent = resp.commands.join("\n");
@@ -2520,7 +2556,7 @@ function bootstrapRunStatus(message, cls) {
 
 // One bootstrap job against one address with the flow's temporary login.
 // Resolves { ok, error }; never throws.
-async function runBootstrapJob(address, sshPort) {
+async function runBootstrapJob(address, sshPort, claim = false) {
   const flow = bootstrapFlow;
   if (!flow || !currentEnv) return { ok: false, error: "setup was cancelled" };
   try {
@@ -2534,6 +2570,7 @@ async function runBootstrapJob(address, sshPort) {
         login_password: flow.loginPassword,
         account_username: flow.accountUsername,
         account_password: flow.accountPassword,
+        claim,
       }),
     });
     lastJobStatus.set(job.id, job.status); // so pollJobs() reports it too
@@ -2546,6 +2583,30 @@ async function runBootstrapJob(address, sshPort) {
     return { ok: false, error: e.message };
   }
 }
+
+// Whether the account is on the server already: true, false, or null if the
+// server's answer doesn't say. Throws if Convoy can't sign in there.
+async function checkBootstrapAccount(address, sshPort) {
+  const flow = bootstrapFlow;
+  const found = await api(
+    `/api/environments/${encodeURIComponent(currentEnv)}/bootstrap-mgmt/check`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        address,
+        ssh_port: sshPort,
+        login_username: flow.loginUsername,
+        login_password: flow.loginPassword,
+        account_username: flow.accountUsername,
+      }),
+    },
+  );
+  return found.exists;
+}
+
+const CLAIM_WARNING =
+  "Convoy resets its password and gives it the admin role. Whoever or whatever uses it now " +
+  "can't sign in with the old password any more.";
 
 document.getElementById("prov-run").addEventListener("click", async () => {
   if (!currentEnv) { toast("Create an environment first (picker → New Environment…)."); return; }
@@ -2618,8 +2679,45 @@ document.getElementById("prov-run-form").addEventListener("submit", async (ev) =
   flow.loginUsername = document.getElementById("prov-run-login-user").value.trim();
   flow.loginPassword = document.getElementById("prov-run-login-password").value;
   closeProvRunModal();
-  bootstrapRunStatus(`Creating ${flow.accountUsername} on ${address}…`);
-  const result = await runBootstrapJob(address, port);
+  bootstrapRunStatus(`Looking for ${flow.accountUsername} on ${address}…`);
+  let exists;
+  try {
+    exists = await checkBootstrapAccount(address, port);
+  } catch (e) {
+    if (bootstrapFlow !== flow) return;
+    bootstrapRunStatus(`Nothing was changed on ${address}: ${e.message}`, "err");
+    endBootstrapFlow();
+    return;
+  }
+  if (bootstrapFlow !== flow) return; // cancelled or replaced meanwhile
+  const claim = exists !== false;
+  if (claim) {
+    const yes = await confirmDialog({
+      title: exists
+        ? `Take over the account ${flow.accountUsername}?`
+        : `Take over ${flow.accountUsername} if it exists?`,
+      subject: address,
+      message:
+        (exists
+          ? "It already exists on this server. "
+          : "Convoy can't tell whether it already exists on this server. If it does: ") +
+        CLAIM_WARNING,
+      confirmLabel: "Take over and reset password",
+      danger: true,
+    });
+    if (bootstrapFlow !== flow) return;
+    if (!yes) {
+      bootstrapRunStatus(
+        `Nothing was changed on ${address}. The credential set was saved, but its account ` +
+          "isn't set up there: use another username, or delete the set.",
+        "warn",
+      );
+      endBootstrapFlow();
+      return;
+    }
+  }
+  bootstrapRunStatus(`Setting up ${flow.accountUsername} on ${address}…`);
+  const result = await runBootstrapJob(address, port, claim);
   if (bootstrapFlow !== flow) return; // cancelled or replaced meanwhile
   if (!result.ok) {
     bootstrapRunStatus(`Bootstrap failed on ${address}: ${result.error}`, "err");
@@ -2627,7 +2725,7 @@ document.getElementById("prov-run-form").addEventListener("submit", async (ev) =
     return;
   }
   bootstrapRunStatus(
-    `Created ${flow.accountUsername} on ${address}. Next: confirm Connect to Primary.`,
+    `${flow.accountUsername} is set up on ${address}. Next: confirm Connect to Primary.`,
     "ok",
   );
   // Hand straight on to Connect to Primary, pre-filled with the same server
@@ -2654,21 +2752,33 @@ async function bootstrapDiscoveredServers(rows) {
     .filter(Boolean);
   try {
     if (!targets.length) return [];
+    const status = document.getElementById("discover-status");
+    status.textContent = `Looking for ${flow.accountUsername} on ${targets.length} server(s)…`;
+    // One that can't be asked isn't claimed: its job then says what is wrong.
+    const exists = await Promise.all(
+      targets.map((address) => checkBootstrapAccount(address, 22).catch(() => false)),
+    );
+    const claims = targets.filter((_, i) => exists[i] !== false);
     const yes = await confirmDialog({
       title: `Create ${flow.accountUsername} on ${targets.length} server${targets.length === 1 ? "" : "s"}?`,
       message:
         `Logs in to ${targets.join(", ")} with your temporary login and runs the same ` +
         "bootstrap commands before importing them, so Convoy can reach them straight " +
-        "away. Choose Skip to import them without it and paste the commands yourself.",
-      confirmLabel: "Create account",
+        "away. Choose Skip to import them without it and paste the commands yourself." +
+        (claims.length
+          ? ` The account exists, or may exist, on ${claims.join(", ")}. ${CLAIM_WARNING}`
+          : ""),
+      danger: claims.length > 0,
+      confirmLabel: claims.length ? "Create or take over" : "Create account",
       cancelLabel: "Skip",
     });
     if (!yes) return [];
-    const status = document.getElementById("discover-status");
     status.textContent = `Creating ${flow.accountUsername} on ${targets.length} server(s)…`;
     // Discovered servers listen on SSH's default port, which is also what the
     // import below records for them.
-    const results = await Promise.all(targets.map((address) => runBootstrapJob(address, 22)));
+    const results = await Promise.all(
+      targets.map((address) => runBootstrapJob(address, 22, claims.includes(address))),
+    );
     return targets
       .map((address, i) => (results[i].ok ? null : `${address}: ${results[i].error}`))
       .filter(Boolean);
@@ -5884,6 +5994,8 @@ async function loadCredentialSets() {
   // Storage-disabled environments don't keep credential sets — swap the form
   // for an explanatory notice.
   const enabled = storageEnabled();
+  document.getElementById("prov-password").placeholder =
+    enabled ? "empty: a strong one is generated" : "8+ characters";
   document.getElementById("cred-storage-notice").classList.toggle("hidden", enabled);
   document.getElementById("cred-add-btn").classList.toggle("hidden", !enabled);
   if (!currentEnv || !enabled) {

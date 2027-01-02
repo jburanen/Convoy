@@ -32,8 +32,13 @@ command once (operator-directed, 2026-10-02) — ``run_breaking_config_lock``,
 the same rule CPUSE installs follow: override only on an observed conflict,
 never pre-emptively. **Not yet run against live gear**: in particular whether a
 lock taken in one SSH exec session still lets the next command's session
-through. An account that already exists fails ``add user``, which is reported,
-with the hash redacted, rather than worked around.
+through.
+
+**An account that already exists is only taken over with ``claim``** (operator-
+directed, 2027-01-02): its password is reset then, so callers warn about that
+first, after asking ``account_exists``. The job looks again itself, and without
+``claim`` it changes nothing. If it can't tell, it goes on as for a new account:
+without ``claim``, ``add user`` failing because there is one ends the job.
 """
 
 from __future__ import annotations
@@ -50,8 +55,13 @@ from ..jobs import JobContext, JobRunner
 from ..reporting import get_logger
 from ..store import JobRecord, RequestKey, Store, new_id
 from ..transport.ssh import CommandResult, GaiaShell, run_breaking_config_lock
-from .common import EnvironmentRegistry
-from .provisioning import REDACTED_HASH, render_gaia_user_commands
+from .common import EnvironmentRegistry, HostConnector, Transport
+from .provisioning import (
+    REDACTED_HASH,
+    claim_commands,
+    listed_user,
+    render_gaia_user_commands,
+)
 
 logger = get_logger(__name__)
 
@@ -89,6 +99,42 @@ def _password_hash(commands: list[str]) -> str:
         if "password-hash" in parts:
             return parts[parts.index("password-hash") + 1]
     raise ProvisioningError("rendered commands carry no password hash")
+
+
+def _clish(client: Transport, command: str) -> CommandResult:
+    in_bash = client.shell is GaiaShell.EXPERT
+    return client.run(f"clish -c {shlex.quote(command)}" if in_bash else command)
+
+
+def _has_account(client: Transport, username: str) -> bool | None:
+    """Changes nothing. None: can't tell."""
+    result = _clish(client, "show users")
+    return listed_user(result.stdout, username) if result.ok else None
+
+
+def _login(
+    environment: str, address: str, login_username: str, login_password: str
+) -> CredentialBundle:
+    return {
+        CredentialKind.SSH_PASSWORD: Credential(
+            host=address,
+            kind=CredentialKind.SSH_PASSWORD,
+            username=login_username,
+            secret=login_password,  # type: ignore[arg-type]  # pydantic coerces to SecretStr
+            environment=environment,
+        )
+    }
+
+
+def _transient_host(connector: HostConnector, address: str, ssh_port: int) -> Host:
+    """Role only satisfies Host's schema; nothing here branches on it, and this
+    transient Host never enters the inventory."""
+    return Host(
+        name=address,
+        address=address,
+        role=Role.PRIMARY_MDS if connector.is_mds else Role.PRIMARY_SMS,
+        ssh_port=ssh_port,
+    )
 
 
 class MgmtBootstrapService:
@@ -137,8 +183,44 @@ class MgmtBootstrapService:
             raise JobError("an address is required")
         if not login_username.strip() or not login_password:
             raise JobError("an existing login username and password are required")
+        if login_username.strip() == account_username:
+            raise ProvisioningError(
+                f"{account_username!r} is the login itself: to use that account, store it as a "
+                "credential set instead, or give another name for the one to make"
+            )
         # Validates the new account's username/password; raises ProvisioningError.
         return render_gaia_user_commands(account_username, account_password)
+
+    def account_exists(
+        self,
+        environment: str,
+        *,
+        address: str,
+        ssh_port: int,
+        login_username: str,
+        login_password: str,
+        account_username: str,
+    ) -> bool | None:
+        """Ask the server, with the temporary login. Blocking (SSH), and changes
+        nothing. None: it can't be told."""
+        address, login_username = address.strip(), login_username.strip()
+        self.check(
+            environment,
+            address=address,
+            login_username=login_username,
+            login_password=login_password,
+            account_username=account_username,
+            account_password="-" * 8,  # only to check the name
+        )
+        connector = self._registry.get(environment)
+        client = connector.connect(
+            _transient_host(connector, address, ssh_port),
+            _login(environment, address, login_username, login_password),
+        )
+        try:
+            return _has_account(client, account_username)
+        finally:
+            client.close()
 
     def submit_bootstrap(
         self,
@@ -150,6 +232,7 @@ class MgmtBootstrapService:
         login_password: str,
         account_username: str,
         account_password: str,
+        claim: bool = False,
         triggered_by: str | None = None,
         request: RequestKey | None = None,
     ) -> JobRecord:
@@ -179,17 +262,8 @@ class MgmtBootstrapService:
             JOB_BOOTSTRAP_MGMT, environment, HostFacts(name=address, is_mgmt=True), aliases=aliases
         )
 
-        login: CredentialBundle = {
-            CredentialKind.SSH_PASSWORD: Credential(
-                host=address,
-                kind=CredentialKind.SSH_PASSWORD,
-                username=login_username,
-                secret=login_password,  # type: ignore[arg-type]  # pydantic coerces to SecretStr
-                environment=environment,
-            )
-        }
         job_id = new_id()
-        self._vault.put(job_id, login)
+        self._vault.put(job_id, _login(environment, address, login_username, login_password))
         self._pending.put(job_id, commands, secret)
         try:
             return self.runner.submit(
@@ -197,7 +271,8 @@ class MgmtBootstrapService:
                 target=address,
                 # Deliberately secret-free: no login username either. Job
                 # params are persisted with the job record.
-                params={"ssh_port": ssh_port, "account_username": account_username},
+                params={"ssh_port": ssh_port, "account_username": account_username}
+                | ({"claim": True} if claim else {}),
                 environment=environment,
                 job_id=job_id,
                 triggered_by=triggered_by,
@@ -236,14 +311,8 @@ class MgmtBootstrapService:
             )
         commands, secret = pending
         account = str(ctx.job.params["account_username"])
-        # Role only satisfies Host's schema; nothing here branches on it, and
-        # this transient Host never enters the inventory.
-        host = Host(
-            name=address,
-            address=address,
-            role=Role.PRIMARY_MDS if connector.is_mds else Role.PRIMARY_SMS,
-            ssh_port=int(ctx.job.params["ssh_port"]),
-        )
+        claim = ctx.job.params.get("claim") is True
+        host = _transient_host(connector, address, int(ctx.job.params["ssh_port"]))
 
         def redact(text: str) -> str:
             return text.replace(secret, REDACTED_HASH)
@@ -253,17 +322,33 @@ class MgmtBootstrapService:
         client = connector.connect(host, login)
         try:
             ctx.log(f"connected to {address} with the temporary bootstrap login")
-            in_bash = client.shell is GaiaShell.EXPERT
             overrides = 0
 
             def run_clish(command: str) -> CommandResult:
                 nonlocal overrides
                 if command == "lock database override":
                     overrides += 1
-                wire = f"clish -c {shlex.quote(command)}" if in_bash else command
-                return client.run(wire)
+                return _clish(client, command)
 
-            for cmd in commands:
+            steps = [(cmd, True) for cmd in commands]
+            exists = _has_account(client, account)
+            if exists and not claim:
+                raise JobError(
+                    f"the account {account!r} already exists on {address}, and nothing was "
+                    "changed. Confirm taking it over, which resets its password, or use "
+                    "another name"
+                )
+            if exists:
+                ctx.log(
+                    f"taking over the existing account {account!r}, and resetting its password",
+                    level="warning",
+                )
+                steps = claim_commands(commands, account)
+            elif exists is None and claim:
+                # The operator agreed to either, so an `add user` that is refused
+                # means that it is there.
+                steps = [(c, "password-hash" in c or c == "save config") for c in commands]
+            for cmd, needed in steps:
                 before = overrides
                 result = run_breaking_config_lock(run_clish, cmd, display=redact(cmd))
                 if overrides > before:
@@ -276,6 +361,13 @@ class MgmtBootstrapService:
                     # Never require_ok(): its message embeds the raw command,
                     # hash included, and that message becomes job.error.
                     detail = redact(result.stderr.strip() or result.stdout.strip())
+                    if not needed:
+                        ctx.log(
+                            f"`{redact(cmd)}` was refused, which is fine if it was so already"
+                            + (f": {detail}" if detail else ""),
+                            level="warning",
+                        )
+                        continue
                     raise JobError(
                         f"`{redact(cmd)}` failed on {address} (rc={result.exit_status})"
                         + (f": {detail}" if detail else "")
@@ -283,11 +375,13 @@ class MgmtBootstrapService:
                 ctx.log(f"ran: {redact(cmd)}")
         finally:
             client.close()
-        ctx.log(f"created service account {account!r} on {address}")
+        verb = "took over" if exists else "created"
+        ctx.log(f"{verb} service account {account!r} on {address}")
         logger.info(
             "bootstrapped service account",
             environment=environment,
             address=address,
             account=account,
+            claimed=bool(exists),
             triggered_by=ctx.job.username,
         )
