@@ -582,6 +582,8 @@ def test_a_job_from_the_ui_and_one_from_the_api_conflict(
 
     runner = client.app.state.runner  # type: ignore[attr-defined]
     runner._handlers["cpuse.install"] = wait
+    # It looks at the host after each job, which could undo the state that is set below.
+    client.app.state.state_refresh.after_job = lambda job_id: None  # type: ignore[attr-defined]
     ui = "/api/env/default/firewalls/fw-01/install"
     api_body = {"package": READY, "dry_run": False}
     ui_body = {"package_id": READY, "confirmed": True}

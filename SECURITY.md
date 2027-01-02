@@ -103,6 +103,9 @@ your security estate.
 - **Serve the UI over HTTPS only.** Use the container's native TLS or a reverse
   proxy. Behind a proxy, set `CONVOY_SESSION_COOKIE_SECURE=true`.
 - Never set `CONVOY_ALLOW_NO_AUTH`, except on an isolated lab network.
+- If nobody uses the web UI, turn it off with `CONVOY_UI=off`. Only the API is left
+  then, and it needs a token. Don't turn off signing in for that: it leaves every page
+  open to anyone. See [docs/headless.md](docs/headless.md).
 - Don't expose port 8080 to the internet or to general user networks. Limit it
   with host firewall rules or network policy to the administrators who need it.
 - Keep the idle timeout (`CONVOY_SESSION_IDLE_MINUTES`) short.

@@ -1,0 +1,34 @@
+# Builds the image and starts it with and without the web UI, and switches one
+# installation from one to the other and back: see scripts/test-image-modes.sh.
+#
+# Nothing is published here. release.yml runs this too, before it publishes.
+name: image
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: "What to build"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  modes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Build
+        run: docker build -t convoy:ci .
+
+      - name: Start it in both modes, and switch
+        run: ./scripts/test-image-modes.sh convoy:ci

@@ -115,6 +115,10 @@ Add `"dry_run": false` to install. **There is no further confirmation, and the h
 
 For [Majakka](https://github.com/jburanen/majakka) there is a ready-made plugin: see [its README](integrations/majakka/majakka_convoy/README.md).
 
+### Running without the Web UI
+
+Set `CONVOY_UI=off` if everything goes through the API or Majakka. Only `/health` and `/api/v1` are left then. Check that no job is running before you switch: see **[how to switch](docs/headless.md)**, also for seeing and cancelling jobs without a UI.
+
 ### Hosting Behind a Reverse Proxy
 
 Hotfix and upgrade packages are often 2 GB or larger. nginx rejects request bodies over 1 MB by default (`413 Request Entity Too Large`), so raise that limit in the server/location block that proxies to Convoy:
@@ -145,7 +149,7 @@ This tool has the capability to alter or negatively impact your management serve
 - **No snapshots, no maintenance windows** — the tool does not take rollback snapshots and does not gate runs to an approved window. 
 - **Auditable** — tool actions and job results are tracked on the Jobs tab.
 
-> **Authorization model:** every authenticated user has full destructive authority over every environment — there are no roles or per-environment permissions. Under LDAP, that means **every member of `CONVOY_LDAP_REQUIRED_GROUP`** can patch, reboot, bootstrap admin accounts onto firewalls, and delete environments. Scope that group accordingly. API tokens are either Read or Deploy, and cover every environment too. Per-environment RBAC is a v2 item.
+> **Authorization model:** every authenticated user has full destructive authority over every environment — there are no roles or per-environment permissions. Under LDAP, that means **every member of `CONVOY_LDAP_REQUIRED_GROUP`** can patch, reboot, bootstrap admin accounts onto firewalls, and delete environments. Scope that group accordingly. API tokens have the scope Read, Deploy or Manage, and cover every environment too. Per-environment RBAC is a v2 item.
 
 > Prior to the v1 initial release a policy will be implemented to require code security review by an independent agentic analyst prior to release publication.
 
