@@ -197,15 +197,11 @@ def test_an_empty_convoy_is_set_up_with_only_the_api(
         login_password=SECRETS["login_password"],
         account_username="svc-patch",
         account_password=SECRETS["account_password"],
-    )
-    api.done(
-        f"{HQ}/credential-sets",
-        name="svc",
-        ssh_username="svc-patch",
-        ssh_password=SECRETS["account_password"],
         expert_password=SECRETS["expert_password"],
-        default_if_none=True,
+        credential_set="svc",
     )
+    [credentials] = api.get(HQ)["credential_sets"]
+    assert credentials["default"] and credentials["ssh_username"] == "svc-patch"
     job = api.done(
         f"{HQ}/connect-primary",
         202,
@@ -233,6 +229,83 @@ def test_an_empty_convoy_is_set_up_with_only_the_api(
     stored = b"".join(p.read_bytes() for p in _store(empty).path.parent.glob("orch.db*"))
     for secret in [*SECRETS.values(), MADE_KEY]:
         assert secret.encode() not in stored
+
+
+# -- the account of a bootstrap ------------------------------------------------------
+
+LOGIN = {
+    "address": "192.0.2.10",
+    "login_username": "admin",
+    "login_password": SECRETS["login_password"],
+}
+ACCOUNT = {"account_username": "svc-new", "account_password": SECRETS["account_password"]}
+EXPERT = {"expert_password": SECRETS["expert_password"]}
+
+
+def _sets(api: Api) -> list[str]:
+    return [s["name"] for s in api.get(HQ)["credential_sets"]]
+
+
+def test_a_bootstrap_stores_its_account(hq: Api, transport: FakeTransport) -> None:
+    path = f"{HQ}/bootstrap-server"
+    hq.done(path, 202, **LOGIN, **ACCOUNT)
+    assert _sets(hq) == ["svc"]  # as before: not without the expert password
+    first = hq.done(path, 202, **LOGIN, **ACCOUNT, **EXPERT, request_id="r1")
+    made = hq.item("credential_sets", "svc-new")  # called like the account
+    assert made["has_expert_password"] and made["ssh_auth"] == "password"
+    assert not made["default"]  # there was one
+    jobs = len(hq.get("/api/v1/jobs"))
+    again = hq.post(path, 202, **LOGIN, **ACCOUNT, **EXPERT, request_id="r1")
+    assert again["id"] == first["id"] and len(hq.get("/api/v1/jobs")) == jobs
+    for secret in SECRETS.values():
+        assert secret not in hq.said
+
+
+def test_a_bootstrap_replaces_no_credential_set_unasked(hq: Api, transport: FakeTransport) -> None:
+    path, same = f"{HQ}/bootstrap-server", {"credential_set": "svc"}
+    before = hq.item("credential_sets", "svc")
+    hq.post(path, 409, **LOGIN, **ACCOUNT, **EXPERT, **same)
+    hq.post(path, 409, **LOGIN, **ACCOUNT, **EXPERT, **same, credential_revision="old")
+    assert hq.item("credential_sets", "svc") == before and transport.commands == []
+    now = {"credential_revision": before["revision"]}
+    hq.done(path, 202, **LOGIN, **ACCOUNT, **EXPERT, **same, **now)
+    assert hq.item("credential_sets", "svc")["ssh_username"] == "svc-new"
+
+
+def test_what_cannot_start_stores_nothing(hq: Api) -> None:
+    path = f"{HQ}/bootstrap-server"
+    short = ACCOUNT | {"account_password": "short"}
+    resp = hq.c.post(path, json=LOGIN | short | EXPERT, headers=hq.headers)
+    assert 400 <= resp.status_code < 500 and "short" not in resp.text.replace("shorter", "")
+    for wrong in (
+        {"account_username": "svc-new"},
+        {},
+        ACCOUNT | {"credential_set": "x"},  # without the expert password
+        EXPERT | {"credential_set": "svc"},
+    ):
+        hq.post(path, 422, **LOGIN, **wrong)
+    assert _sets(hq) == ["svc"]
+
+
+def test_an_environment_that_stores_nothing_refuses_to(hq: Api) -> None:
+    hq.post(SETUP, 201, name="Lab")
+    path = f"{SETUP}/Lab/bootstrap-server"
+    job = hq.post(path, 202, **LOGIN, **ACCOUNT)
+    assert job["kind"] == "prov.bootstrap"
+    resp = hq.c.post(path, json=LOGIN | ACCOUNT | EXPERT, headers=hq.headers)
+    assert 400 <= resp.status_code < 500 and "does not store" in resp.text
+
+
+def test_the_account_of_a_stored_set(hq: Api, transport: FakeTransport) -> None:
+    """For the servers that discovery finds: nobody has to enter its password again."""
+    path = f"{HQ}/bootstrap-server"
+    hq.done(path, 202, **LOGIN, credential_set="svc")
+    assert any("svc-patch" in c and "password-hash" in c for c in transport.commands)
+    assert SECRETS["ssh_password"] not in hq.said
+    hq.post(path, 404, **LOGIN, credential_set="nope")
+    hq.done(f"{HQ}/credential-sets", name="only-key", api_key=SECRETS["api_key"])
+    resp = hq.c.post(path, json=LOGIN | {"credential_set": "only-key"}, headers=hq.headers)
+    assert 400 <= resp.status_code < 500 and "password" in resp.text
 
 
 # -- who may -------------------------------------------------------------------------

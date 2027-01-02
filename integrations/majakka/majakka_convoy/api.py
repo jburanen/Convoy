@@ -189,6 +189,11 @@ class Api:
         path = f"{host_path(host)}/refresh"
         return await self._ask("POST", path, ConvoyHost, _by(user), timeout=300)
 
+    async def sign_in(self, environment: str, host: str, user: str | None) -> None:
+        """Let Convoy look at a host that is not in the last list yet. Raises ApiError."""
+        path = f"/environments/{_part(environment)}/hosts/{_part(host)}/refresh"
+        await self._ask("POST", path, dict[str, Any], _by(user), timeout=300)
+
     async def simulate(
         self, host: ConvoyHost, verb: str, body: dict[str, Any], user: str | None
     ) -> Install:

@@ -10,7 +10,7 @@ started what, such as "alice via majakka".
 
 ## Needs
 
-- Convoy 1.9.0 or later, with sign-in on. To set up Convoy from Majakka, 1.10.0.
+- Convoy 1.9.0 or later, with sign-in on. To set up Convoy from Majakka, 1.12.0.
 - Majakka with plugin API 9.18 or later.
 - Hosts that are set up in Convoy with a stored login. Hosts in an environment
   that doesn't store credentials are listed, but can't be deployed to.
@@ -94,13 +94,22 @@ With a token that has the scope **Manage**, an administrator of Majakka can make
 new, empty Convoy ready for patching. Click **Setup** in the summary, and add an
 environment. Then, on its page:
 
-1. **Make an account on a server**, if the primary management server has none for
-   Convoy yet. That takes an existing login, which isn't kept.
-2. **Add credential set**, with that account and the expert password.
-3. **Connect the primary server.** Convoy makes an API key there and stores it.
-4. **Discover servers and firewalls**, and choose which ones to add.
+1. **Bootstrap a management server**: the primary one. Enter a login that it already
+   has, which isn't kept, the account to make for Convoy, and the server's expert
+   password. Convoy stores the new account as a credential set.
+2. **Connect to Primary.** Convoy makes an API key there and stores it.
+3. **Discover servers**, and choose which ones to add. With a login that they already
+   have, Convoy makes its account there too.
+4. **Discover firewalls**, and choose which ones to add. Convoy tries to sign in to
+   them. **Bootstrap credentials** makes the account on those that refuse, through
+   the primary server.
 
-For Smart-1 Cloud, **Connect Smart-1 Cloud** takes the place of steps 1 and 3.
+After each step, the page shows the next one, with what you entered filled in. If
+Majakka restarts in between, go on with the buttons at the top.
+
+If the primary server already has an account for Convoy, begin with **Add credential
+set**, and go on with step 2. For Smart-1 Cloud, **Connect Smart-1 Cloud** takes the
+place of steps 1 to 3.
 After that, add the hosts to Majakka too, as described above.
 
 Click a host or credential set to change it. That is also where you accept the SSH

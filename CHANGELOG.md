@@ -9,6 +9,26 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.12.0
+
+**Bootstrapping through the API or Majakka now works like in Convoy's web UI**: the
+new account is stored as a credential set by itself, and each step leads to the
+next. The database stays at schema v38.
+
+- API: `bootstrap-server` takes an `expert_password`, and then stores the account
+  as a credential set. It can also make the account of a set that is already there.
+  Requests without the new fields do the same as before.
+- **The Majakka plugin (0.5.0) goes through the steps in order**: bootstrap the
+  primary, connect to it, discover the other servers and the firewalls. What you
+  entered is filled in for the next step.
+- Servers that were found can be bootstrapped while adding them. Convoy then tries
+  to sign in to what was added, and offers to bootstrap firewalls that refuse the
+  login.
+- If Convoy already has a credential set with that username or name, the plugin
+  asks whether to overwrite it or store another one.
+
+Bootstrapping with the plugin 0.5.0 needs Convoy 1.12.0, so update Convoy first.
+
 ## v1.11.0
 
 **Convoy can run without its web UI.** With the new setting `CONVOY_UI=off`, only

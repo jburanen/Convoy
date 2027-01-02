@@ -117,6 +117,29 @@ class MgmtBootstrapService:
         runs)."""
         self._pending.discard(job_id)
 
+    def check(
+        self,
+        environment: str,
+        *,
+        address: str,
+        login_username: str,
+        login_password: str,
+        account_username: str,
+        account_password: str,
+    ) -> list[str]:
+        """The commands to run. Raises if a bootstrap with these can't start."""
+        if self._registry.get(environment).api_only:  # raises for an unknown env
+            raise JobError(
+                f"environment {environment!r} is API-only management access — there is "
+                "no SSH to its management server to bootstrap"
+            )
+        if not address.strip():
+            raise JobError("an address is required")
+        if not login_username.strip() or not login_password:
+            raise JobError("an existing login username and password are required")
+        # Validates the new account's username/password; raises ProvisioningError.
+        return render_gaia_user_commands(account_username, account_password)
+
     def submit_bootstrap(
         self,
         environment: str,
@@ -130,20 +153,17 @@ class MgmtBootstrapService:
         triggered_by: str | None = None,
         request: RequestKey | None = None,
     ) -> JobRecord:
-        connector = self._registry.get(environment)  # raises for an unknown env
-        if connector.api_only:
-            raise JobError(
-                f"environment {environment!r} is API-only management access — there is "
-                "no SSH to its management server to bootstrap"
-            )
+        commands = self.check(
+            environment,
+            address=address,
+            login_username=login_username,
+            login_password=login_password,
+            account_username=account_username,
+            account_password=account_password,
+        )
+        connector = self._registry.get(environment)
         address = address.strip()
         login_username = login_username.strip()
-        if not address:
-            raise JobError("an address is required")
-        if not login_username or not login_password:
-            raise JobError("an existing login username and password are required")
-        # Validates the new account's username/password; raises ProvisioningError.
-        commands = render_gaia_user_commands(account_username, account_password)
         secret = _password_hash(commands)
         # The job targets the typed address (the server may not be in the
         # inventory yet), so it locks that address — keeping two bootstraps

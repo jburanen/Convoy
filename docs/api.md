@@ -100,7 +100,7 @@ With the scope `manage`, and only with that, also for a GET. All of these are be
 | `POST …/hosts/{name}/accept-host-key` | `{"confirmed": true}` forgets the SSH key of a host that was rebuilt. The next key it shows is accepted |
 | `POST …/credential-sets` | Add or change one: `{"name", "ssh_username", "ssh_password" or "ssh_private_key", "expert_password", "api_key"}`. A secret you leave out stays |
 | `POST …/credential-sets/{name}/default`, `…/delete` | New hosts get the default one |
-| `POST …/bootstrap-server` | Make Convoy's account on a management server, with an existing login that isn't stored |
+| `POST …/bootstrap-server` | Make Convoy's account on a management server, [and store it](#bootstrapping-a-server) |
 | `POST …/connect-primary` | Make a Management API key on the primary, and store it in a credential set |
 | `GET …/api-access` | Whether the Management API can be reached |
 | `POST …/api-access/repair` | `{"confirmed": true}` lets it answer others than the server itself. **Restarts that API** |
@@ -130,6 +130,22 @@ In an environment that doesn't store credentials, hosts can be managed but not
 deployed to from the API.
 
 Jobs of the setup are only shown to tokens with `manage`.
+
+### Bootstrapping a server
+
+`POST …/bootstrap-server` takes `{"address", "ssh_port", "login_username",
+"login_password"}`, a login that the server already has, which isn't stored, and one of:
+
+- `{"account_username", "account_password", "expert_password"}`: a new account. It is
+  stored as a credential set before the job starts, and becomes the default if there
+  is none. The set is called like the account, or `credential_set` if you give that.
+  If there is one by that name, the answer is 409, unless you send its revision as
+  `credential_revision`: then it is overwritten.
+- `{"account_username", "account_password"}`: a new account that isn't stored.
+- `{"credential_set"}`: the account of a set that is already there, such as for the
+  other servers that `discover` finds. The set needs a password, not a key.
+
+If the job fails, the credential set stays.
 
 ## Uploading a package
 

@@ -129,6 +129,21 @@ class Setup(BaseModel):
         return {n: f for n, f in enumerate(found) if f.name not in there}
 
     @property
+    def primary(self) -> SetupHost | None:
+        return next((h for h in self.servers if h.role in ("primary_sms", "primary_mds")), None)
+
+    @property
+    def connected(self) -> bool:
+        """Whether Convoy has an API key for the primary."""
+        login = self.primary and self.primary.credential_set
+        return any(c.name == login and c.has_api_key for c in self.credential_sets)
+
+    @property
+    def inherited(self) -> str | None:
+        """The credentials for what the primary knows: its own."""
+        return (self.primary and self.primary.credential_set) or _default(self)
+
+    @property
     def cloud(self) -> bool:
         return self.environment.type == "smart1cloud"
 
@@ -200,8 +215,8 @@ def environment_panel(setup: Setup) -> list[Text | Buttons]:
         steps.append(Button(drawer="smart1cloud", label="Connect Smart-1 Cloud", params=at))
     else:
         steps += [
-            Button(drawer="bootstrap", label="Make an account on a server", params=at),
-            Button(drawer="primary", label="Connect the primary server", params=at),
+            Button(drawer="bootstrap", label="Bootstrap a management server", params=at),
+            Button(drawer="primary", label="Connect to Primary", params=at),
             Button(action="api_access", label="Check its Management API", params=at),
         ]
     steps.append(Button(drawer="discover", label="Discover servers and firewalls", params=at))
@@ -388,7 +403,7 @@ def host_drawer(setup: Setup, kind: str, now: SetupHost | None) -> DrawerContent
     at |= {"host": now.name, "revision": now.revision}
     more = [Button(action="host_key", label="Accept a new host key…", params=at)]
     if firewall and environment.store_credentials and now.role != "spark_firewall":
-        more.append(Button(action="bootstrap_firewall", label="Make its account…", params=at))
+        more.append(Button(action="bootstrap_firewall", label="Bootstrap credentials…", params=at))
     return DrawerContent(
         name=now.name,
         columns=[[group]],
@@ -446,7 +461,7 @@ def credentials_drawer(setup: Setup, now: CredentialSet | None) -> DrawerContent
         "api_key",
         "API key",
         help=has(bool(now and now.has_api_key))
-        or "Of the Management API. Connecting the primary server makes one.",
+        or "Of the Management API. Connecting to the primary server makes one.",
     )
     groups = [DrawerGroup(title="Login", parts=[Fields(fields=login)])]
     if not setup.cloud or (now and now.has_api_key):
@@ -478,7 +493,24 @@ def credentials_drawer(setup: Setup, now: CredentialSet | None) -> DrawerContent
     )
 
 
-def bootstrap_drawer(setup: Setup) -> DrawerContent:
+def bootstrap_drawer(setup: Setup, *, old: bool) -> DrawerContent:
+    """``old``: Convoy is too old to store the account."""
+    stores = setup.environment.store_credentials
+    if old and stores:
+        why = "This needs Convoy 1.12.0 or later, which stores the account as a credential set."
+        group = DrawerGroup(title="Server", parts=[Text(text=why)])
+        return DrawerContent(name=setup.environment.name, columns=[[group]])
+    primary = not setup.connected
+    server = [_text("server", "Name", help="Of the primary server, as the management knows it.")]
+    account = [
+        _text("account_username", "Username", required=True),
+        _secret("account_password", "Password", required=True, help="At least 8 characters."),
+    ]
+    if stores:
+        help = "Of the credential set that Convoy stores this as. Empty: the username."
+        account.insert(0, _text("credential_name", "Credential name", help=help))
+        help = "The one that the server already has. Convoy stores it too."
+        account.append(_secret("expert_password", "Expert password", required=True, help=help))
     there = DrawerGroup(
         title="Server",
         hint="Convoy signs in once with an account that the server already has. It does not keep "
@@ -486,6 +518,7 @@ def bootstrap_drawer(setup: Setup) -> DrawerContent:
         parts=[
             Fields(
                 fields=[
+                    *(server if primary else []),
                     _text("address", "Address", required=True),
                     _port(),
                     _text("login_username", "Existing user", "admin", required=True),
@@ -496,31 +529,23 @@ def bootstrap_drawer(setup: Setup) -> DrawerContent:
     )
     new = DrawerGroup(
         title="Account for Convoy",
-        hint="Convoy makes this one on the server. Then add a credential set with it.",
-        parts=[
-            Fields(
-                fields=[
-                    _text("account_username", "New user", required=True),
-                    _secret(
-                        "account_password",
-                        "Its password",
-                        required=True,
-                        help="At least 8 characters.",
-                    ),
-                ]
-            )
-        ],
+        hint="Convoy makes this one on the server"
+        + (", and stores it as a credential set." if stores else "."),
+        parts=[Fields(fields=account)],
     )
     save = Button(
         action="bootstrap",
-        label="Make the account",
+        label="Run and continue" if primary else "Run",
         primary=True,
         params={"env": setup.environment.name},
     )
     return DrawerContent(name=setup.environment.name, columns=[[there, new]], save=save)
 
 
-def primary_drawer(setup: Setup) -> DrawerContent:
+def primary_drawer(
+    setup: Setup, server: str, address: str, port: int, credential_set: str
+) -> DrawerContent:
+    """Those after ``setup`` are of the bootstrap before, if there was one, or empty."""
     name = setup.environment.name
     sets = [c.name for c in setup.credential_sets if c.ssh_auth != "none" and c.has_expert_password]
     if not sets:
@@ -531,12 +556,12 @@ def primary_drawer(setup: Setup) -> DrawerContent:
         )
         group = DrawerGroup(title="Primary server", parts=[Text(text=why)])
         return DrawerContent(name=name, columns=[[group]])
-    now = next((h for h in setup.servers if h.role in ("primary_sms", "primary_mds")), None)
-    login = (now and now.credential_set) or _default(setup)
+    now = setup.primary
+    login = credential_set or setup.inherited
     fields = [
-        _text("name", "Name", now.name if now else None, required=True),
-        _text("address", "Address", now.address if now else None, required=True),
-        _port(now.ssh_port if now else 22),
+        _text("name", "Name", now.name if now else server or None, required=True),
+        _text("address", "Address", now.address if now else address or None, required=True),
+        _port(now.ssh_port if now else port),
         _select(
             "credential_set",
             "Credentials",
@@ -589,9 +614,9 @@ def smart1cloud_drawer(setup: Setup) -> DrawerContent:
     return DrawerContent(name=name, columns=[[group]], save=save)
 
 
-def discover_drawer(setup: Setup, domains: Sequence[str]) -> DrawerContent:
+def discover_drawer(setup: Setup, domains: Sequence[str], chosen: str) -> DrawerContent:
     what = {"firewalls": "Firewalls", "servers": "Other management servers"}
-    fields = [_select("what", "Look for", what, "firewalls")]
+    fields = [_select("what", "Look for", what, chosen if chosen in what else "firewalls")]
     if setup.environment.type == "mds":
         help = "Only for firewalls. Leave it empty to first find out which there are."
         if domains:
@@ -632,8 +657,22 @@ def found_drawer(
         )
     groups = []
     if setup.environment.store_credentials:
-        credentials = Fields(fields=[_credentials(setup, _default(setup))])
+        credentials = Fields(fields=[_credentials(setup, setup.inherited)])
         groups.append(DrawerGroup(title="For all of them", parts=[credentials]))
+        if kind == "servers":
+            login = [
+                _text("login_username", "Existing user"),
+                _secret("login_password", "Password"),
+            ]
+            groups.append(
+                DrawerGroup(
+                    title="Bootstrap them too",
+                    hint="With an account that each of them already has, Convoy makes the one of "
+                    "these credentials there. It does not keep this login. Leave it empty to only "
+                    "add them.",
+                    parts=[Fields(fields=login)],
+                )
+            )
     hint = "There are more: these come first." if more else ""
     groups.append(DrawerGroup(title="Add as", hint=hint, parts=[Fields(fields=fields)]))
     at = {"env": setup.environment.name, "kind": kind, "run": run}

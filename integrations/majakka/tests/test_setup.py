@@ -18,7 +18,7 @@ __all__ = ["make"]  # a fixture
 
 BASE = "/api/v1/setup/environments"
 HQ = f"{BASE}/HQ"
-STATUS = {"version": "1.10.0", "token": "majakka", "scope": "manage"}
+STATUS = {"version": "1.12.0", "token": "majakka", "scope": "manage"}
 ENV = {"name": "HQ", "type": "sms", "store_credentials": True, "revision": "r-env"}
 SERVER = {
     "name": "mgmt-01",
@@ -274,6 +274,7 @@ CASES: dict[str, tuple[str, str, dict[str, str], str, dict[str, Any]]] = {
             "login_password": "marker-2",
             "account_username": "svc",
             "account_password": "marker-3",
+            "expert_password": "marker-5",
         },
         "/HQ/bootstrap-server",
         {
@@ -283,6 +284,8 @@ CASES: dict[str, tuple[str, str, dict[str, str], str, dict[str, Any]]] = {
             "login_password": "marker-2",
             "account_username": "svc",
             "account_password": "marker-3",
+            "expert_password": "marker-5",
+            "credential_set": "svc",
         },
     ),
     "primary": (
@@ -565,3 +568,246 @@ async def test_names_with_odd_characters_stay_one_part_of_the_path(make: Make) -
     plugin, convoy = await ready(make, {f"POST {path}": DONE})
     await plugin.drawer_action("host", "delete_host", ON_FW | {"host": "../../packages"})
     assert json.dumps(convoy.asked).count(path) == 1
+
+
+# ------------------------------------------------------------------ the steps of Convoy's own pages
+BOOTSTRAP = CASES["account on server"][2]
+NEW = ALL | {"servers": [], "firewalls": [], "credential_sets": []}
+STORED = SET | {"name": "svc", "ssh_username": "svc", "used_by": []}
+
+
+async def connect(plugin: ConvoyPlugin) -> PanelContent:
+    return await plugin.panel_view("connect", {"name": "HQ"})
+
+
+async def test_from_bootstrap_to_discovery(make: Make) -> None:
+    """Each step leads to the next, with what was entered before."""
+    plugin, convoy = await ready(
+        make,
+        {
+            f"GET {HQ}": NEW,
+            f"POST {HQ}/bootstrap-server": Answer(202, job(kind="prov.bootstrap")),
+            f"POST {HQ}/connect-primary": Answer(202, job(id="j2", kind="prov.connect")),
+            "GET /api/v1/jobs/j1": job(),
+            "GET /api/v1/jobs/j2": job("succeeded", id="j2"),
+            f"GET {HQ}/api-access": {"started": True, "only_local": False, "error": None},
+        },
+    )
+    asked = fields(await plugin.drawer_view("bootstrap", AT))
+    assert asked["expert_password"].required and not asked["server"].required
+    entered = BOOTSTRAP | {"server": "mgmt-01", "ssh_port": "2222"}
+    result = await plugin.drawer_action("bootstrap", "bootstrap", entered)
+    assert result.ok and result.href is None
+    panel = await connect(plugin)
+    assert panel.reload_seconds and "making its account" in texts(panel)
+
+    convoy.says["GET /api/v1/jobs/j1"] = job("succeeded")
+    convoy.says[f"GET {HQ}"] = NEW | {"credential_sets": [STORED]}
+    panel = await connect(plugin)
+    assert panel.reload_seconds is None and "Next: connect" in texts(panel)
+    nexts = [b for b in panel.buttons() if b.primary]
+    assert [b.drawer for b in nexts] == ["primary"]
+    shown = fields(await plugin.drawer_view("primary", nexts[0].params))
+    values = [shown[n].default for n in ("name", "address", "ssh_port", "credential_set")]
+    assert values == ["mgmt-01", "192.0.2.10", 2222, "svc"]
+
+    params = CASES["primary"][2] | {"seen": "", "revision": "", "credential_set": "svc"}
+    assert (await plugin.drawer_action("primary", "connect_primary", params)).ok
+    convoy.says[f"GET {HQ}"] = ALL | {"credential_sets": [SET | {"has_api_key": True}]}
+    panel = await connect(plugin)
+    await settle(plugin)
+    assert f"GET {HQ}/api-access" in [a for a, _ in convoy.asked]  # as Convoy's own pages do
+    panel = await connect(plugin)
+    assert "Next: discover" in texts(panel) and "can be reached" in texts(panel)
+    (servers,) = [b for b in panel.buttons() if b.label == "Discover servers"]
+    assert fields(await plugin.drawer_view("discover", servers.params))["what"].default == "servers"
+    for name in ("mgmt-01", "192.0.2", "svc", "HQ"):
+        assert name not in texts(panel)
+    assert (await plugin.panel_action("connect", "guide_job", AT)).href == (
+        "/plugins/convoy/pages/job?id=j2"
+    )
+    await plugin.panel_action("connect", "guide_close", AT)
+    assert "Next" not in texts(await connect(plugin))
+
+
+@pytest.mark.parametrize("how", ["here", "elsewhere"])
+async def test_the_steps_of_a_deleted_environment_are_gone(make: Make, how: str) -> None:
+    """Another one by that name starts from the beginning."""
+    plugin, convoy = await ready(
+        make,
+        {
+            f"GET {HQ}": NEW | {"credential_sets": [STORED]},
+            f"POST {HQ}/bootstrap-server": Answer(202, job()),
+            "GET /api/v1/jobs/j1": job("succeeded"),
+            f"POST {HQ}/delete": {"ok": True},
+        },
+    )
+    yes = BOOTSTRAP | {"confirmed": "true", "chosen": "over:r-set"}
+    assert (await plugin.drawer_action("bootstrap", "bootstrap", yes)).ok
+    assert "Next" in texts(await connect(plugin))
+    if how == "here":
+        await plugin.drawer_action("environment", "delete_environment", AT | {"revision": "r"})
+        assert not plugin._setup._guides
+    convoy.says[f"GET {HQ}"] = NEW
+    assert "Next" not in texts(await connect(plugin)) and not plugin._setup._guides
+
+
+async def test_a_bootstrap_that_fails_goes_no_further(make: Make) -> None:
+    plugin, _ = await ready(
+        make,
+        {
+            f"GET {HQ}": NEW,
+            f"POST {HQ}/bootstrap-server": Answer(202, job()),
+            "GET /api/v1/jobs/j1": job("failed", error="192.0.2.10 refused the login"),
+        },
+    )
+    await plugin.drawer_action("bootstrap", "bootstrap", BOOTSTRAP)
+    panel = await connect(plugin)
+    assert "could not make its account" in texts(panel) and "192.0.2" not in texts(panel)
+    assert not [b for b in panel.buttons() if b.primary]
+
+
+async def test_a_stored_login_is_not_replaced_unasked(make: Make) -> None:
+    there = ALL | {"credential_sets": [SET | {"ssh_username": "svc"}]}
+    path = f"POST {HQ}/bootstrap-server"
+    plugin, convoy = await ready(make, {f"GET {HQ}": there, path: Answer(202, job())})
+    named = BOOTSTRAP | {"credential_name": "main"}
+    result = await plugin.drawer_action("bootstrap", "bootstrap", named)
+    assert result.ask and "fw-01" in result.ask.note and not convoy.sent(path)
+    new, over = [c.value for c in result.ask.choices]
+    yes = named | {"confirmed": "true"}
+    assert not (await plugin.drawer_action("bootstrap", "bootstrap", yes | {"chosen": "x"})).ok
+    await plugin.drawer_action("bootstrap", "bootstrap", yes | {"chosen": new})
+    await plugin.drawer_action("bootstrap", "bootstrap", yes | {"chosen": over})
+    first, second = convoy.sent(path)
+    assert first["credential_set"] == "main-2" and "credential_revision" not in first
+    assert (second["credential_set"], second["credential_revision"]) == ("main", "r-set")
+    # Changed by someone else while the question was open.
+    convoy.says[f"GET {HQ}"] = ALL | {"credential_sets": [SET | {"revision": "r-9"}]}
+    result = await plugin.drawer_action("bootstrap", "bootstrap", yes | {"chosen": over})
+    assert not result.ok and len(convoy.sent(path)) == 2
+
+
+async def test_after_a_lost_answer_its_own_set_is_no_question(make: Make) -> None:
+    """Convoy stored it with the request that got no answer: this is that one again."""
+    store, path = MemoryCache(), f"POST {HQ}/bootstrap-server"
+    plugin, before = await ready(
+        make, {f"GET {HQ}": NEW, path: ConnectionError("no answer")}, store=store
+    )
+    assert not (await plugin.drawer_action("bootstrap", "bootstrap", BOOTSTRAP)).ok
+    stored = NEW | {"credential_sets": [STORED]}
+    plugin, after = await ready(make, {f"GET {HQ}": stored, path: job()}, store=store)
+    result = await plugin.drawer_action("bootstrap", "bootstrap", BOOTSTRAP)
+    assert result.ask is None and "earlier attempt" in result.message
+    assert len({*before.ids(), *after.ids()}) == 1
+
+
+async def test_bootstrap_needs_what_a_credential_set_needs(make: Make) -> None:
+    plugin, convoy = await ready(make)
+    for name in ("account_password", "expert_password"):
+        result = await plugin.drawer_action("bootstrap", "bootstrap", BOOTSTRAP | {name: ""})
+        assert list(result.errors) == [name]
+    convoy.says["GET /api/v1/status"] = STATUS | {"version": "1.11.0"}
+    await plugin.panel_action("overview", "list", {})
+    assert (await plugin.drawer_view("bootstrap", AT)).save is None
+    convoy.says["GET /api/v1/status"] = STATUS  # updated since
+    assert (await plugin.drawer_view("bootstrap", AT)).save
+
+
+async def test_bootstrap_where_nothing_is_stored(make: Make) -> None:
+    env = {"environment": ENV | {"store_credentials": False}}
+    path = f"POST {HQ}/bootstrap-server"
+    plugin, convoy = await ready(make, {f"GET {HQ}": NEW | env, path: Answer(202, job())})
+    assert "expert_password" not in fields(await plugin.drawer_view("bootstrap", AT))
+    assert (await plugin.drawer_action("bootstrap", "bootstrap", BOOTSTRAP)).ok
+    (sent,) = convoy.sent(path)
+    assert "expert_password" not in sent and "credential_set" not in sent
+
+
+LOG = FOUND | {"name": "log-01", "address": "192.0.2.11", "role": "log_server"}
+
+
+async def found(plugin: ConvoyPlugin, what: str) -> dict[str, str]:
+    await plugin.drawer_action("discover", "discover", AT | {"what": what})
+    await settle(plugin)
+    drawer = await plugin.drawer_view("found", AT)
+    assert drawer.save and fields(drawer)["credential_set"].default == "main"  # of the primary
+    assert ("login_password" in fields(drawer)) == (what == "servers")
+    return drawer.save.params | {"pick_0": "", "pick_1": "", "credential_set": "main"}
+
+
+async def test_servers_are_bootstrapped_with_the_stored_account(make: Make) -> None:
+    other = LOG | {"name": "log-02", "address": "192.0.2.12"}
+    refresh = "POST /api/v1/environments/HQ/hosts/log-01/refresh"
+    plugin, convoy = await ready(
+        make,
+        {
+            f"POST {HQ}/discover": {"found": [LOG, other], "warnings": []},
+            f"POST {HQ}/bootstrap-server": Answer(202, job()),
+            f"POST {HQ}/servers": DONE,
+            "GET /api/v1/jobs/j1": job("succeeded"),
+            refresh: {},
+        },
+    )
+    chosen = await found(plugin, "servers") | {"pick_0": "log_server"}
+    half = await plugin.drawer_action("found", "add_found", chosen | {"login_username": "admin"})
+    assert list(half.errors) == ["login_password"]
+    login = {"login_username": "admin", "login_password": "marker-6"}
+    nobody = await plugin.drawer_action(
+        "found", "add_found", chosen | login | {"credential_set": ""}
+    )
+    assert list(nobody.errors) == ["credential_set"]
+    assert not convoy.sent(f"POST {HQ}/servers")
+
+    result = await plugin.drawer_action("found", "add_found", chosen | login)
+    assert result.ok and "marker" not in repr(result)
+    await settle(plugin)
+    assert convoy.sent(f"POST {HQ}/bootstrap-server") == [
+        login | {"address": "192.0.2.11", "credential_set": "main", "user": "alice"}
+    ]
+    order = [a for a, _ in convoy.asked]
+    assert order.index("GET /api/v1/jobs/j1") < order.index(refresh)  # once the account is there
+    assert "sign in to 1 of the 1" in texts(await connect(plugin))
+    kept = [(await plugin.ctx.store.get(k)) for k in await plugin.ctx.store.keys()]
+    assert "marker" not in f"{kept}{vars(plugin._setup)}"
+
+
+async def test_firewalls_that_refuse_the_login_are_bootstrapped(make: Make) -> None:
+    def at(name: str) -> str:
+        return f"POST /api/v1/environments/HQ/hosts/{name}/refresh"
+
+    spark = FOUND | {"name": "spark-01", "role": "spark_firewall"}
+    moved = FOUND | {"name": "fw-03"}
+    no = Answer(502, {"detail": "fw-02: Authentication failed."})
+    plugin, convoy = await ready(
+        make,
+        {
+            f"POST {HQ}/discover-firewalls": {"found": [FOUND, spark, moved], "warnings": []},
+            f"POST {HQ}/firewalls": DONE,
+            f"POST {HQ}/firewalls/fw-02/bootstrap": Answer(202, job()),
+            "GET /api/v1/jobs/j1": job("succeeded"),
+            at("fw-02"): [no, Answer(200, {})],
+            at("spark-01"): no,
+            at("fw-03"): Answer(502, {"detail": "the host key of fw-03 has changed, auth unsafe"}),
+        },
+    )
+    picks = {"pick_0": "cluster_member", "pick_1": "spark_firewall", "pick_2": "firewall"}
+    assert (
+        await plugin.drawer_action("found", "add_found", await found(plugin, "firewalls") | picks)
+    ).ok
+    await settle(plugin)
+    panel = await connect(plugin)
+    assert "sign in to 0 of the 3" in texts(panel) and "fw-0" not in texts(panel)
+    assert "has changed" in (await plugin.panel_action("connect", "sign_in_said", AT)).message
+    button = buttons(panel)["Bootstrap credentials on 1"]  # no Spark, and not with another key
+    question = await plugin.panel_action("connect", "bootstrap_refused", button.params)
+    assert question.ask and "fw-02" in question.ask.text
+    yes = button.params | {"confirmed": "true"}
+    other = await plugin.panel_action("connect", "bootstrap_refused", yes | {"hosts": "fw-09"})
+    assert not other.ok and not convoy.sent(f"POST {HQ}/firewalls/fw-02/bootstrap")
+    assert (await plugin.panel_action("connect", "bootstrap_refused", yes)).ok
+    await settle(plugin)
+    assert len(convoy.sent(f"POST {HQ}/firewalls/fw-02/bootstrap")) == 1
+    panel = await connect(plugin)
+    assert "sign in to 1 of the 3" in texts(panel)
+    assert not [b for b in panel.buttons() if b.action == "bootstrap_refused"]
