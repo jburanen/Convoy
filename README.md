@@ -173,7 +173,6 @@ These gates define the major version releases - the milestones may change in the
 🤞 Separate AD group auth per environment?  
 
 #### Provisioning
-🤞 Generate password option on bootstrapping  
 
 #### Packages
 🤞 If disk space check fails, parse for large folders, suggest things to clean  

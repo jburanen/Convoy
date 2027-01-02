@@ -4,6 +4,7 @@ import asyncio
 import dataclasses
 import shlex
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,7 +14,7 @@ from convoy.jobs import JobRunner
 from convoy.services.common import EnvironmentRegistry
 from convoy.services.environments import EnvironmentManager
 from convoy.services.mgmt_bootstrap import JOB_BOOTSTRAP_MGMT, MgmtBootstrapService
-from convoy.services.provisioning import REDACTED_HASH
+from convoy.services.provisioning import REDACTED_HASH, listed_user
 from convoy.store import Store
 from convoy.transport.ssh import GaiaShell
 
@@ -135,13 +136,14 @@ def test_clish_login_runs_commands_bare_with_the_temporary_login(
     login = creds[CredentialKind.SSH_PASSWORD]
     assert (login.username, login.reveal()) == (LOGIN_USER, LOGIN_PW)  # not the stored set
     assert [c.split()[0:2] for c in transport.commands] == [
+        ["show", "users"],
         ["add", "user"],
         ["set", "user"],
         ["add", "rba"],
         ["set", "user"],
         ["save", "config"],
     ]
-    assert transport.commands[0] == f"add user {ACCOUNT} uid 0 homedir /home/{ACCOUNT}"
+    assert transport.commands[1] == f"add user {ACCOUNT} uid 0 homedir /home/{ACCOUNT}"
     assert transport.closed
 
 
@@ -160,7 +162,7 @@ def test_nothing_secret_is_persisted_and_memory_is_purged(
 ) -> None:
     job = _submit(service)
     _run(service)
-    password_hash = transport.commands[1].split()[-1]
+    password_hash = transport.commands[2].split()[-1]
     assert password_hash.startswith("$6$")
     persisted = _everything_persisted(store, job.id)
     for secret in (LOGIN_PW, LOGIN_USER, ACCOUNT_PW, password_hash):
@@ -208,7 +210,7 @@ def test_config_lock_on_first_command_is_overridden_and_the_command_retried(
     _run(service)
 
     assert store.get_job(job.id).status.value == "succeeded"
-    assert transport.commands[:3] == [
+    assert transport.commands[1:4] == [
         f"add user {ACCOUNT} uid 0 homedir /home/{ACCOUNT}",
         "lock database override",
         f"add user {ACCOUNT} uid 0 homedir /home/{ACCOUNT}",
@@ -225,7 +227,7 @@ def test_config_lock_override_is_wrapped_for_a_bash_login(
     transport.responses = {"add user": [LOCKED, (0, "")]}
     _submit(service)
     _run(service)
-    assert transport.commands[1] == "clish -c 'lock database override'"
+    assert transport.commands[2] == "clish -c 'lock database override'"
 
 
 def test_config_lock_on_the_hash_command_never_logs_the_hash(
@@ -255,6 +257,98 @@ def test_a_lock_that_survives_the_override_fails_after_one_retry(
     assert "CLINFR0771" in (finished.error or "")
     assert transport.commands.count("lock database override") == 1
     assert not any(c.startswith("set user") for c in transport.commands)
+
+
+USERS = (
+    "User             Uid       Gid       Home Dir.        Shell            Real Name\n"
+    "admin            0         0         /home/admin      /etc/cli.sh      Admin\n"
+    "{}monitor          102       100       /home/monitor    /etc/cli.sh      Monitor\n"
+)
+WITHOUT = USERS.format("")
+WITH = USERS.format(f"{ACCOUNT}        103       100       /home/{ACCOUNT} /bin/bash\n")
+CHANGES = ("add ", "set ", "save ")
+
+
+def _verbs(transport: FakeTransport) -> list[str]:
+    return [" ".join(c.split()[:2] + c.split()[3:4]) for c in transport.commands]
+
+
+@pytest.mark.parametrize(
+    ("users", "expected"), [(WITH, True), (WITHOUT, False), ("odd", None), ((1, WITH), None)]
+)
+def test_looking_for_the_account_changes_nothing(
+    service: MgmtBootstrapService, transport: FakeTransport, users: Any, expected: bool | None
+) -> None:
+    transport.responses = {"show users": users}
+    login = {"login_username": LOGIN_USER, "login_password": LOGIN_PW}
+    found = service.account_exists(
+        ENV, address="192.0.2.10", ssh_port=22, **login, account_username=ACCOUNT
+    )
+    assert found is expected
+    assert transport.commands == ["show users"] and transport.closed
+    # Only the whole name counts.
+    assert listed_user(WITH, ACCOUNT[:-1]) is False
+
+
+def test_an_existing_account_is_not_touched_unasked(
+    service: MgmtBootstrapService, store: Store, transport: FakeTransport
+) -> None:
+    transport.responses = {"show users": WITH}
+    job = _submit(service)
+    _run(service)
+    finished = store.get_job(job.id)
+    assert finished.status.value == "failed" and "already exists" in (finished.error or "")
+    assert not [c for c in transport.commands if c.startswith(CHANGES)]
+
+
+def test_claiming_resets_the_password_and_keeps_the_rest(
+    service: MgmtBootstrapService, store: Store, transport: FakeTransport
+) -> None:
+    # Gaia may refuse a role that is there already.
+    transport.responses = {"show users": WITH, "add rba": (1, "role already assigned")}
+    job = _submit(service, claim=True)
+    assert job.params["claim"] is True
+    _run(service)
+    assert store.get_job(job.id).status.value == "succeeded"
+    assert _verbs(transport) == [
+        "show users",
+        "set user password-hash",
+        "set user lock-out",
+        "add rba " + ACCOUNT,
+        "save config",
+    ]
+    warnings = [e.message for e in store.events(job.id) if e.level == "warning"]
+    assert any("taking over" in w for w in warnings)
+    assert any("already assigned" in w for w in warnings)
+    assert "$6$" not in _everything_persisted(store, job.id)
+
+
+def test_claiming_fails_if_the_password_is_refused(
+    service: MgmtBootstrapService, store: Store, transport: FakeTransport
+) -> None:
+    transport.responses = {"show users": WITH, "password-hash": (1, "no")}
+    job = _submit(service, claim=True)
+    _run(service)
+    assert store.get_job(job.id).status.value == "failed"
+    assert "save config" not in transport.commands
+
+
+@pytest.mark.parametrize("users", ["odd", WITHOUT])
+def test_claiming_an_account_that_may_not_be_there(
+    service: MgmtBootstrapService, store: Store, transport: FakeTransport, users: str
+) -> None:
+    transport.responses = {"show users": users}
+    if users == "odd":
+        transport.responses["add user"] = (1, "it exists")
+    job = _submit(service, claim=True)
+    _run(service)
+    assert store.get_job(job.id).status.value == "succeeded"
+    assert transport.commands[1].startswith("add user")
+
+
+def test_the_login_itself_is_never_taken_over(service: MgmtBootstrapService) -> None:
+    with pytest.raises(ProvisioningError, match="the login itself"):
+        _submit(service, login_username=ACCOUNT, claim=True)
 
 
 def test_cancelled_before_running_still_purges_memory(

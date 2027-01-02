@@ -4,6 +4,7 @@ comes out, and that nobody's change is lost."""
 from __future__ import annotations
 
 import asyncio
+import shlex
 import threading
 import time
 from collections.abc import Iterator
@@ -13,8 +14,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from passlib.hash import sha512_crypt
 
-from convoy.credentials import MASTER_KEY_ENV
+from convoy.credentials import MASTER_KEY_ENV, CredentialKind
+from convoy.services.provisioning import generate_password
 from convoy.store import FirewallRow, Store
 from convoy.web.api_tokens import ApiTokenManager, TokenScope
 from convoy.web.app import create_app
@@ -278,13 +281,51 @@ def test_what_cannot_start_stores_nothing(hq: Api) -> None:
     resp = hq.c.post(path, json=LOGIN | short | EXPERT, headers=hq.headers)
     assert 400 <= resp.status_code < 500 and "short" not in resp.text.replace("shorter", "")
     for wrong in (
-        {"account_username": "svc-new"},
+        {"account_username": "svc-new"},  # nothing to store a generated password with
+        {"account_password": "marker-alone"},
         {},
         ACCOUNT | {"credential_set": "x"},  # without the expert password
         EXPERT | {"credential_set": "svc"},
     ):
         hq.post(path, 422, **LOGIN, **wrong)
     assert _sets(hq) == ["svc"]
+
+
+def test_a_password_is_generated_and_stays_in_convoy(hq: Api, transport: FakeTransport) -> None:
+    path = f"{HQ}/bootstrap-server"
+    hq.done(path, 202, **LOGIN, account_username="svc-new", **EXPERT)
+    store, credentials = _store(hq.c), hq.c.app.state.credentials  # type: ignore[attr-defined]
+    row = store.get_credential_set_by_name("HQ", "svc-new")
+    assert row is not None
+    bundle = credentials.get_set_bundle(row.id, "x")
+    password = bundle[CredentialKind.SSH_PASSWORD].reveal()
+    assert len(password) == 24 and password not in hq.said
+    sent = next(c for c in transport.commands if "password-hash" in c)
+    assert sha512_crypt.verify(password, shlex.split(shlex.split(sent)[-1])[-1])
+    assert len({generate_password() for _ in range(50)}) == 50
+
+
+def test_an_existing_account_is_taken_over_only_with_claim(
+    hq: Api, transport: FakeTransport
+) -> None:
+    table = "admin 0 0 /home/admin\nsvc-new 0 100 /home/svc-new\nsvc-patch 0 100 /home/x\n"
+    transport.responses = {"show users": table} | transport.responses
+    path = f"{HQ}/bootstrap-server"
+    for account, exists in (
+        ({"account_username": "svc-new"}, True),
+        ({"account_username": "svc-other"}, False),
+        ({"credential_set": "svc"}, True),
+    ):
+        assert hq.post(f"{path}/check", **LOGIN, **account) == {"exists": exists}
+    hq.post(f"{path}/check", 422, **LOGIN)
+    hq.post(f"{path}/check", 404, **LOGIN, credential_set="nope")
+    assert {c for c in transport.commands} == {"clish -c 'show users'"}
+    job = hq.post(path, 202, **LOGIN, **ACCOUNT)
+    with pytest.raises(AssertionError, match="already exists"):
+        hq.done(path, 202, **LOGIN, **ACCOUNT, request_id="again")
+    assert job["kind"] == "prov.bootstrap"
+    hq.done(path, 202, **LOGIN, **ACCOUNT, claim=True)
+    assert SECRETS["login_password"] not in hq.said
 
 
 def test_an_environment_that_stores_nothing_refuses_to(hq: Api) -> None:
@@ -322,7 +363,7 @@ def _setup_routes(c: TestClient) -> list[tuple[str, str]]:
 
 def test_every_setup_route_needs_the_scope_manage(empty: TestClient) -> None:
     routes = _setup_routes(empty)
-    assert len(routes) == 24
+    assert len(routes) == 25
     manage = _token(empty)
     others = [_token(empty, TokenScope.READ), _token(empty, TokenScope.DEPLOY)]
     for method, path in routes:

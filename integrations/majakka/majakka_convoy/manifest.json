@@ -3,7 +3,7 @@
   "short_name": "convoy",
   "long_name": "Convoy",
   "icon": "<path transform=\"scale(.75)\" stroke-width=\"2.4\" d=\"M16 1.5 27 5.5v8.2c0 8.1-4.7 13.9-11 16.8-6.3-2.9-11-8.7-11-16.8V5.5Z\"/><g transform=\"translate(6.75 6.75) scale(.4375)\" stroke-width=\"3.4\"><path d=\"M23 4v6h-6M1 20v-6h6\"/><path d=\"M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15\"/></g>",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Upload, import, install and uninstall hotfixes and upgrades on Check Point management servers and firewalls, through Convoy.",
   "capabilities": [
     "patching"

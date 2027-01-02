@@ -55,6 +55,26 @@ DEFAULT_UID = 0
 DEFAULT_ROLE = "adminRole"  # full admin: CPUSE installer verbs require it
 
 
+# No look-alikes (0/O, 1/l/I), for when one has to be read out.
+_PASSWORD_LETTERS = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
+_PASSWORD_CHARS = _PASSWORD_LETTERS + "23456789" + "-_.+"
+
+
+def generate_password(length: int = 24) -> str:
+    """For an account whose password nobody has to know, as Convoy stores it. The
+    web UI makes its own in the same way (generatePassword in app.js)."""
+    while True:
+        made = "".join(secrets.choice(_PASSWORD_CHARS) for _ in range(length))
+        if (
+            made[0] in _PASSWORD_LETTERS
+            and any(c.islower() for c in made)
+            and any(c.isupper() for c in made)
+            and any(c.isdigit() for c in made)
+            and any(c in "-_.+" for c in made)
+        ):
+            return made
+
+
 # Stand-in shown instead of a real hash when rendering for display only.
 REDACTED_HASH = "<password-hash computed when the bootstrap actually runs>"
 
@@ -113,6 +133,30 @@ def render_gaia_user_commands(
         f"set user {username} gid 100",
         "save config",
     ]
+
+
+def claim_commands(commands: list[str], username: str) -> list[tuple[str, bool]]:
+    """Of ``render_gaia_user_commands``, those for an account that is already there,
+    and whether each has to succeed. Its uid, group and shell stay: it may be in use
+    for something else. The role may be there already, and Gaia's answer to that is
+    not documented. Neither is whether a new password unlocks a locked account, so
+    that is a command of its own."""
+    _add, password, role, _group, save = commands
+    return [
+        (password, True),
+        (f"set user {username} lock-out off", False),
+        (role, False),
+        (save, True),
+    ]
+
+
+def listed_user(output: str, username: str) -> bool | None:
+    """Whether clish's ``show users`` has the user. None if this is no such list: it
+    is a table with the name first, and always has the built-in ``admin``."""
+    names = {line.split()[0] for line in output.splitlines() if line.strip()}
+    if username in names:
+        return True
+    return False if "admin" in names else None
 
 
 _SPARK_PERMISSIONS = frozenset(
@@ -189,6 +233,8 @@ PROVISIONING_NOTES = [
     "It is required before any CDT, install, or file-transfer operation can "
     "run, and a credential set cannot be stored without one — left blank, "
     "these commands are still generated but the credentials are not saved.",
+    "If the account already exists, `add user` fails, and the commands after it reset "
+    "its password. Whoever uses it can't sign in with the old one any more.",
     "The password appears only as a salted SHA-512 hash, never in plaintext.",
 ]
 

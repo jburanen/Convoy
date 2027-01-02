@@ -101,6 +101,7 @@ With the scope `manage`, and only with that, also for a GET. All of these are be
 | `POST …/credential-sets` | Add or change one: `{"name", "ssh_username", "ssh_password" or "ssh_private_key", "expert_password", "api_key"}`. A secret you leave out stays |
 | `POST …/credential-sets/{name}/default`, `…/delete` | New hosts get the default one |
 | `POST …/bootstrap-server` | Make Convoy's account on a management server, [and store it](#bootstrapping-a-server) |
+| `POST …/bootstrap-server/check` | `{"exists"}`: whether the account is on the server already, or `null` if Convoy can't tell. Changes nothing |
 | `POST …/connect-primary` | Make a Management API key on the primary, and store it in a credential set |
 | `GET …/api-access` | Whether the Management API can be reached |
 | `POST …/api-access/repair` | `{"confirmed": true}` lets it answer others than the server itself. **Restarts that API** |
@@ -140,12 +141,20 @@ Jobs of the setup are only shown to tokens with `manage`.
   stored as a credential set before the job starts, and becomes the default if there
   is none. The set is called like the account, or `credential_set` if you give that.
   If there is one by that name, the answer is 409, unless you send its revision as
-  `credential_revision`: then it is overwritten.
+  `credential_revision`: then it is overwritten. Leave out `account_password`, and
+  Convoy makes up a strong one. No answer has it.
 - `{"account_username", "account_password"}`: a new account that isn't stored.
 - `{"credential_set"}`: the account of a set that is already there, such as for the
   other servers that `discover` finds. The set needs a password, not a key.
 
 If the job fails, the credential set stays.
+
+**If the account is already on the server**, the job fails and changes nothing there.
+With `"claim": true`, Convoy takes it over: it resets the password, unlocks the
+account and gives it the admin role. Whoever uses that account can't sign in with the
+old password any more, so ask first. `POST …/bootstrap-server/check` tells whether it
+is there. It takes the address and login as above, with `account_username` or
+`credential_set`. The account of the login itself can't be taken over.
 
 ## Uploading a package
 

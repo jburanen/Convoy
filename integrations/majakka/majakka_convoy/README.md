@@ -10,7 +10,7 @@ started what, such as "alice via majakka".
 
 ## Needs
 
-- Convoy 1.9.0 or later, with sign-in on. To set up Convoy from Majakka, 1.12.0.
+- Convoy 1.9.0 or later, with sign-in on. To set up Convoy from Majakka, 1.13.0.
 - Majakka with plugin API 9.18 or later.
 - Hosts that are set up in Convoy with a stored login. Hosts in an environment
   that doesn't store credentials are listed, but can't be deployed to.
@@ -96,13 +96,19 @@ environment. Then, on its page:
 
 1. **Bootstrap a management server**: the primary one. Enter a login that it already
    has, which isn't kept, the account to make for Convoy, and the server's expert
-   password. Convoy stores the new account as a credential set.
+   password. Convoy stores the new account as a credential set. Leave its password
+   empty, and Convoy makes up a strong one.
 2. **Connect to Primary.** Convoy makes an API key there and stores it.
 3. **Discover servers**, and choose which ones to add. With a login that they already
    have, Convoy makes its account there too.
-4. **Discover firewalls**, and choose which ones to add. Convoy tries to sign in to
+4. **Discover firewalls**, and choose which ones to add. For Multi-Domain, first choose
+   the domain. Convoy tries to sign in to
    them. **Bootstrap credentials** makes the account on those that refuse, through
    the primary server.
+
+**If the account already exists on a server**, or Convoy can't tell, you are asked
+before it is taken over. Convoy then resets its password, so whoever or whatever uses
+it now can't sign in with the old one any more.
 
 After each step, the page shows the next one, with what you entered filled in. If
 Majakka restarts in between, go on with the buttons at the top.

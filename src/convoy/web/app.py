@@ -509,6 +509,17 @@ class MgmtBootstrapIn(BaseModel):
     login_password: str = Field(min_length=1)
     account_username: str
     account_password: str = Field(min_length=1)
+    claim: bool = False  # the operator agreed to take over an existing account
+
+
+class MgmtAccountCheckIn(BaseModel):
+    """Whether ``account_username`` is on the server already. ``login_*`` as above."""
+
+    address: str
+    ssh_port: int = Field(default=22, ge=1, le=65535)
+    login_username: str
+    login_password: str = Field(min_length=1)
+    account_username: str
 
 
 class DiscoverIn(BaseModel):
@@ -1720,10 +1731,25 @@ def _register_routes(app: FastAPI) -> None:
                 login_password=body.login_password,
                 account_username=body.account_username,
                 account_password=body.account_password,
+                claim=body.claim,
                 triggered_by=_current_user(request),
             )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
+
+    @app.post("/api/environments/{env}/bootstrap-mgmt/check")
+    def bootstrap_mgmt_check(
+        env: str, body: MgmtAccountCheckIn, request: Request
+    ) -> dict[str, bool | None]:
+        """Signs in with the temporary login to see whether the account is there
+        already, so that the operator is warned before it is taken over. Changes
+        nothing. ``exists`` is null if the server's answer does not say."""
+        _require_env(request, env)
+        try:
+            exists = _mgmt_bootstrap(request).account_exists(env, **body.model_dump())
+        except OrchestratorError as exc:
+            raise _map_error(exc) from exc
+        return {"exists": exists}
 
     # -- connect to primary (SSH-executed Management API provisioning) --------
 

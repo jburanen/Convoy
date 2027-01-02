@@ -245,7 +245,7 @@ class ConvoyPlugin(Plugin):
         '<g transform="translate(6.75 6.75) scale(.4375)" stroke-width="3.4">'
         '<path d="M23 4v6h-6M1 20v-6h6"/>'
         '<path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></g>',
-        version="0.5.0",
+        version="0.6.0",
         description="Upload, import, install and uninstall hotfixes and upgrades on Check Point "
         "management servers and firewalls, through Convoy.",
         author="Convoy contributors",

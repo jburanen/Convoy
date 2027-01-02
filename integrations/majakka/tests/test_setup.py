@@ -18,7 +18,8 @@ __all__ = ["make"]  # a fixture
 
 BASE = "/api/v1/setup/environments"
 HQ = f"{BASE}/HQ"
-STATUS = {"version": "1.12.0", "token": "majakka", "scope": "manage"}
+CHECK = f"POST {HQ}/bootstrap-server/check"
+STATUS = {"version": "1.13.0", "token": "majakka", "scope": "manage"}
 ENV = {"name": "HQ", "type": "sms", "store_credentials": True, "revision": "r-env"}
 SERVER = {
     "name": "mgmt-01",
@@ -64,6 +65,7 @@ Ready = tuple[ConvoyPlugin, Convoy]
 async def ready(make: Make, says: dict[str, Any] | None = None, **more: Any) -> Ready:
     """With a token that has the scope Manage, unless ``says`` has another status."""
     answers = {"GET /api/v1/status": STATUS, f"GET {BASE}": [ENV], f"GET {HQ}": ALL}
+    answers[CHECK] = {"exists": False}
     plugin, convoy = make(answers | (says or {}), **more)
     await plugin.panel_action("overview", "list", {})
     convoy.asked.clear()
@@ -286,6 +288,7 @@ CASES: dict[str, tuple[str, str, dict[str, str], str, dict[str, Any]]] = {
             "account_password": "marker-3",
             "expert_password": "marker-5",
             "credential_set": "svc",
+            "claim": False,
         },
     ),
     "primary": (
@@ -529,13 +532,71 @@ async def test_discovery_of_a_domain(make: Make) -> None:
             f"POST {HQ}/discover-firewalls": {"found": [FOUND], "warnings": []},
         },
     )
-    await plugin.drawer_action("discover", "discover", AT | {"what": "firewalls", "domain": ""})
+    domain = fields(await plugin.drawer_view("discover", AT))["domain"]
+    assert list(domain.choices) == ["", "Lab"] and domain.when == {"what": "firewalls"}
+    empty = AT | {"what": "firewalls", "domain": ""}
+    result = await plugin.drawer_action("discover", "discover", empty)
+    assert list(result.errors) == ["domain"]
+    assert not convoy.sent(f"POST {HQ}/discover-firewalls")
+    convoy.says[f"POST {HQ}/discover"] = {"found": [], "warnings": []}
+    await plugin.drawer_action("discover", "discover", AT | {"what": "servers", "domain": "Lab"})
     await settle(plugin)
-    assert fields(await plugin.drawer_view("discover", AT))["domain"].choices["Lab"] == "Lab"
+    assert convoy.sent(f"POST {HQ}/discover") == [{"user": "alice"}]
     await plugin.drawer_action("discover", "discover", AT | {"what": "firewalls", "domain": "Lab"})
     await settle(plugin)
     assert convoy.sent(f"POST {HQ}/discover-firewalls")[0]["domain"] == "Lab"
     assert "pick_0" in fields(await plugin.drawer_view("found", AT))
+
+
+def warned(content: DrawerContent) -> str:
+    return " ".join(p.text for p in content.parts if isinstance(p, Text))
+
+
+async def test_domains_that_cannot_be_listed(make: Make) -> None:
+    mds = ALL | {"environment": ENV | {"type": "mds"}}
+    path = f"GET {HQ}/domains"
+    plugin, convoy = await ready(
+        make, {f"GET {HQ}": mds, path: {"domains": [], "warnings": ["refused the login"]}}
+    )
+    shown = await plugin.drawer_view("discover", AT)
+    assert "refused the login" in warned(shown) and list(fields(shown)["domain"].choices) == [""]
+    convoy.says[path] = ConnectionError("no answer")
+    assert "no answer" in warned(await plugin.drawer_view("discover", AT))
+    convoy.says[path] = {"domains": ["Lab"], "warnings": []}
+    shown = await plugin.drawer_view("discover", AT)
+    assert not warned(shown) and "Lab" in fields(shown)["domain"].choices
+
+
+async def test_a_slow_server_does_not_keep_the_drawer_shut(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("majakka_convoy.setup._DOMAINS", 0.01)
+    mds = ALL | {"environment": ENV | {"type": "mds"}}
+    path = f"GET {HQ}/domains"
+    plugin, convoy = await ready(
+        make, {f"GET {HQ}": mds, path: {"domains": ["Lab"], "warnings": []}}
+    )
+    answers, request = asyncio.Event(), convoy.request
+
+    async def slow(method: str, path: str, **more: Any) -> Answer:
+        if path.endswith("/domains"):
+            await answers.wait()
+        return await request(method, path, **more)
+
+    monkeypatch.setattr(convoy, "request", slow)
+    for _ in range(2):
+        assert "still asking" in warned(await plugin.drawer_view("discover", AT))
+    answers.set()
+    await settle(plugin)
+    assert len(convoy.sent(path)) == 1  # opening it again did not ask again
+    shown = await plugin.drawer_view("discover", AT)
+    assert "Lab" in fields(shown)["domain"].choices and not warned(shown)
+
+
+async def test_only_multi_domain_has_domains(make: Make) -> None:
+    plugin, convoy = await ready(make)
+    assert "domain" not in fields(await plugin.drawer_view("discover", AT))
+    assert not convoy.sent(f"GET {HQ}/domains")
 
 
 async def test_a_look_that_fails(make: Make) -> None:
@@ -704,10 +765,10 @@ async def test_after_a_lost_answer_its_own_set_is_no_question(make: Make) -> Non
 
 async def test_bootstrap_needs_what_a_credential_set_needs(make: Make) -> None:
     plugin, convoy = await ready(make)
-    for name in ("account_password", "expert_password"):
-        result = await plugin.drawer_action("bootstrap", "bootstrap", BOOTSTRAP | {name: ""})
+    for name, value in (("account_password", "short"), ("expert_password", "")):
+        result = await plugin.drawer_action("bootstrap", "bootstrap", BOOTSTRAP | {name: value})
         assert list(result.errors) == [name]
-    convoy.says["GET /api/v1/status"] = STATUS | {"version": "1.11.0"}
+    convoy.says["GET /api/v1/status"] = STATUS | {"version": "1.12.0"}
     await plugin.panel_action("overview", "list", {})
     assert (await plugin.drawer_view("bootstrap", AT)).save is None
     convoy.says["GET /api/v1/status"] = STATUS  # updated since
@@ -718,7 +779,11 @@ async def test_bootstrap_where_nothing_is_stored(make: Make) -> None:
     env = {"environment": ENV | {"store_credentials": False}}
     path = f"POST {HQ}/bootstrap-server"
     plugin, convoy = await ready(make, {f"GET {HQ}": NEW | env, path: Answer(202, job())})
-    assert "expert_password" not in fields(await plugin.drawer_view("bootstrap", AT))
+    shown = fields(await plugin.drawer_view("bootstrap", AT))
+    assert "expert_password" not in shown and shown["account_password"].required
+    empty = BOOTSTRAP | {"account_password": ""}
+    result = await plugin.drawer_action("bootstrap", "bootstrap", empty)
+    assert list(result.errors) == ["account_password"] and not convoy.sent(path)
     assert (await plugin.drawer_action("bootstrap", "bootstrap", BOOTSTRAP)).ok
     (sent,) = convoy.sent(path)
     assert "expert_password" not in sent and "credential_set" not in sent
@@ -763,7 +828,7 @@ async def test_servers_are_bootstrapped_with_the_stored_account(make: Make) -> N
     assert result.ok and "marker" not in repr(result)
     await settle(plugin)
     assert convoy.sent(f"POST {HQ}/bootstrap-server") == [
-        login | {"address": "192.0.2.11", "credential_set": "main", "user": "alice"}
+        login | {"address": "192.0.2.11", "credential_set": "main", "claim": False, "user": "alice"}
     ]
     order = [a for a, _ in convoy.asked]
     assert order.index("GET /api/v1/jobs/j1") < order.index(refresh)  # once the account is there
@@ -811,3 +876,89 @@ async def test_firewalls_that_refuse_the_login_are_bootstrapped(make: Make) -> N
     panel = await connect(plugin)
     assert "sign in to 1 of the 3" in texts(panel)
     assert not [b for b in panel.buttons() if b.action == "bootstrap_refused"]
+
+
+# ------------------------------------------------------------------ the account
+async def test_convoy_generates_the_password(make: Make) -> None:
+    path = f"POST {HQ}/bootstrap-server"
+    plugin, convoy = await ready(make, {f"GET {HQ}": NEW, path: Answer(202, job())})
+    shown = fields(await plugin.drawer_view("bootstrap", AT))["account_password"]
+    assert not shown.required and "generates" in shown.help
+    empty = BOOTSTRAP | {"account_password": ""}
+    assert (await plugin.drawer_action("bootstrap", "bootstrap", empty)).ok
+    (sent,) = convoy.sent(path)
+    assert "account_password" not in sent and sent["expert_password"]
+
+
+@pytest.mark.parametrize("exists", [True, None, "no answer"])
+async def test_an_account_that_exists_is_only_taken_over_after_a_warning(
+    make: Make, exists: Any
+) -> None:
+    path = f"POST {HQ}/bootstrap-server"
+    said = ConnectionError("no answer") if exists == "no answer" else {"exists": exists}
+    plugin, convoy = await ready(make, {f"GET {HQ}": NEW, CHECK: said, path: Answer(202, job())})
+    result = await plugin.drawer_action("bootstrap", "bootstrap", BOOTSTRAP)
+    assert result.ask and "old password" in result.ask.note and not result.ask.choices
+    assert ("already exists" in result.ask.text) == (exists is True)
+    assert not convoy.sent(path) and "marker" not in repr(result)
+    assert "account_password" not in convoy.sent(CHECK)[0]
+    (option,) = result.ask.options
+    yes = BOOTSTRAP | {"confirmed": "true"}
+    no = await plugin.drawer_action("bootstrap", "bootstrap", yes | {option.name: "false"})
+    assert not no.ok and "Nothing was changed" in no.message and not convoy.sent(path)
+    assert (await plugin.drawer_action("bootstrap", "bootstrap", yes | {option.name: "true"})).ok
+    (sent,) = convoy.sent(path)
+    assert sent["claim"] is True
+    assert len(convoy.sent(CHECK)) == 1  # not asked again
+
+
+async def test_both_questions_are_one(make: Make) -> None:
+    there = ALL | {"credential_sets": [SET | {"ssh_username": "svc"}]}
+    path = f"POST {HQ}/bootstrap-server"
+    plugin, convoy = await ready(
+        make, {f"GET {HQ}": there, CHECK: {"exists": True}, path: Answer(202, job())}
+    )
+    ask = (await plugin.drawer_action("bootstrap", "bootstrap", BOOTSTRAP)).ask
+    assert ask and ask.options and len(ask.choices) == 2 and "fw-01" in ask.note
+    yes = BOOTSTRAP | {"confirmed": "true", "claim": "true", "chosen": "new"}
+    assert (await plugin.drawer_action("bootstrap", "bootstrap", yes)).ok
+    (sent,) = convoy.sent(path)
+    assert sent["claim"] and sent["credential_set"] == "svc"
+
+
+async def test_a_login_that_is_refused_stops_before_anything(make: Make) -> None:
+    why = Answer(502, {"detail": "Authentication failed"})
+    plugin, convoy = await ready(make, {f"GET {HQ}": NEW, CHECK: why})
+    result = await plugin.drawer_action("bootstrap", "bootstrap", BOOTSTRAP)
+    assert not result.ok and "Authentication failed" in result.message
+    assert not convoy.sent(f"POST {HQ}/bootstrap-server")
+
+
+async def test_found_servers_are_only_taken_over_after_a_warning(make: Make) -> None:
+    other = LOG | {"name": "log-02", "address": "192.0.2.12"}
+    path = f"POST {HQ}/bootstrap-server"
+    plugin, convoy = await ready(
+        make,
+        {
+            f"POST {HQ}/discover": {"found": [LOG, other], "warnings": []},
+            CHECK: lambda body: {"exists": body["address"] == "192.0.2.12"},
+            path: Answer(202, job()),
+            f"POST {HQ}/servers": DONE,
+            "GET /api/v1/jobs/j1": job("succeeded"),
+            "POST /api/v1/environments/HQ/hosts/log-01/refresh": {},
+            "POST /api/v1/environments/HQ/hosts/log-02/refresh": {},
+        },
+    )
+    chosen = await found(plugin, "servers") | {"pick_0": "log_server", "pick_1": "log_server"}
+    chosen |= {"login_username": "admin", "login_password": "marker-6"}
+    ask = (await plugin.drawer_action("found", "add_found", chosen)).ask
+    assert ask and "log-02" in ask.text and "log-01" not in ask.text
+    yes = chosen | {"confirmed": "true"}
+    assert not (await plugin.drawer_action("found", "add_found", yes | {"claim": "false"})).ok
+    assert not convoy.sent(path) and not convoy.sent(f"POST {HQ}/servers")
+    assert (await plugin.drawer_action("found", "add_found", yes | {"claim": "true"})).ok
+    await settle(plugin)
+    assert {b["address"]: b["claim"] for b in convoy.sent(path)} == {
+        "192.0.2.11": False,
+        "192.0.2.12": True,
+    }

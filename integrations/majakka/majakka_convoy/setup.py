@@ -26,6 +26,8 @@ from majakka.core.plugins import (
     Buttons,
     Choice,
     DrawerContent,
+    FieldType,
+    InputField,
     PanelContent,
     PluginContext,
     Question,
@@ -59,12 +61,16 @@ DRAWERS = {
 }
 PANELS = ("environments", "connect", "setup")
 _LOOK = 2  # seconds between two looks of the page while Convoy asks a server
-_ADDING = 20.0  # seconds to add hosts that were found: Majakka gives a button 30
+_ADDING = 18.0  # seconds to add hosts that were found: Majakka gives a button 30
 _AT_ONCE = 50  # of those, in a drawer
 _KEEP = 20  # environments to remember what was found in
 _ASKING = 600.0  # seconds for Convoy to ask a server
+_DOMAINS = 5.0  # seconds for a drawer to wait for the domains: Majakka gives it 10 to open
 _SIGN_INS = 4  # at once
-_STORES_ACCOUNT = (1, 12)  # the version of Convoy since which a bootstrap does that
+_ACCOUNTS = (1, 13)  # the version of Convoy that stores, generates and takes over accounts
+_CHECK = 18.0  # seconds to look for an account on a server, while a user waits
+_CHECK_ALL = 8.0  # and on all that were found, as adding them comes after that
+_CHECKS = 8  # at once
 
 
 @dataclass
@@ -78,8 +84,18 @@ class Look:
     error: str = ""
     warnings: list[str] = field(default_factory=list)
     found: list[Found] = field(default_factory=list)
-    domains: list[str] = field(default_factory=list)
+    # Of those found, where the user was warned that the account is there, or may be.
+    claims: set[str] = field(default_factory=set)
     access: ApiAccess | None = None
+
+
+@dataclass
+class DomainList:
+    """The domains of a Multi-Domain server, to choose from. Only kept in memory."""
+
+    names: list[str] = field(default_factory=list)
+    problem: str = ""
+    task: asyncio.Task[None] | None = None
 
 
 class Owner(Protocol):
@@ -100,6 +116,7 @@ class SetupPages:
         self._plugin = plugin
         self._requests = requests
         self._looks: dict[str, Look] = {}
+        self._domains: dict[str, DomainList] = {}
         self._guides: dict[str, Guide] = {}
         self._sign_ins: dict[str, SignIn] = {}
         self._tasks: set[asyncio.Task[None]] = set()
@@ -146,7 +163,7 @@ class SetupPages:
 
     def _forget(self, name: str) -> None:
         """What is known of an environment that is gone, or has another name."""
-        for known in (self._guides, self._sign_ins, self._looks):
+        for known in (self._guides, self._sign_ins, self._looks, self._domains):
             known.pop(name, None)
 
     async def _follow(self, api: Api, name: str) -> Guide | None:
@@ -210,18 +227,39 @@ class SetupPages:
         now = self._looks.get(name)
         if now and now.busy:
             raise ValueError("Convoy is still asking the server. Wait for that first.")
-        if now and not look.domains:
-            look.domains = now.domains
         self._looks.pop(name, None)  # so that the oldest is first
         self._looks[name] = look
         while len(self._looks) > _KEEP:
             del self._looks[next(iter(self._looks))]
         self._spawn(self._ask(name, look, domain, self._plugin.user()))
 
-    def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
+    def _spawn(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         task = asyncio.create_task(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def _known_domains(self, name: str) -> DomainList:
+        """Asks for them each time, as Convoy's own pages do. A server may need longer than a
+        drawer may: then this is what is known, and the answer is there the next time."""
+        known = self._domains.pop(name, None) or DomainList()
+        self._domains[name] = known  # the last one: the oldest is first
+        while len(self._domains) > _KEEP:
+            del self._domains[next(iter(self._domains))]
+        if known.task is None or known.task.done():
+            known.task = self._spawn(self._ask_domains(name, known))
+        await asyncio.wait([known.task], timeout=_DOMAINS)
+        return known
+
+    async def _ask_domains(self, name: str, known: DomainList) -> None:
+        try:
+            async with self._plugin.api() as api:
+                got = await api.get(setup_path(name, "domains"), Domains, timeout=_ASKING)
+            known.names, known.problem = got.domains, " ".join(got.warnings)
+            if not got.domains and not got.warnings:
+                known.problem = "The primary server has no domains."
+        except (ApiError, ConnectionError, TimeoutError, ValueError) as exc:
+            known.problem = str(exc) or "Convoy did not answer in time."
 
     async def _ask(self, name: str, look: Look, domain: str, user: str | None) -> None:
         try:
@@ -229,12 +267,6 @@ class SetupPages:
                 if look.kind == "api":
                     path = setup_path(name, "api-access")
                     look.access = await api.get(path, ApiAccess, timeout=_ASKING)
-                    return
-                setup = await api.get(setup_path(name), Setup)
-                if look.kind == "firewalls" and setup.environment.type == "mds" and not domain:
-                    path = setup_path(name, "domains")
-                    domains = await api.get(path, Domains, timeout=_ASKING)
-                    look.domains, look.warnings = domains.domains, domains.warnings
                     return
                 verb = "discover-firewalls" if look.kind == "firewalls" else "discover"
                 body = {"domain": domain} if domain else {}
@@ -263,7 +295,7 @@ class SetupPages:
             chosen = view.get("set", "")
             return pages.credentials_drawer(setup, setup.credentials(chosen) if chosen else None)
         if drawer_id == "bootstrap":
-            old = not await self._plugin.convoy_is(_STORES_ACCOUNT)
+            old = not await self._plugin.convoy_is(_ACCOUNTS)
             return pages.bootstrap_drawer(setup, old=old)
         if drawer_id == "primary":
             guide = self._guides.get(name)
@@ -274,10 +306,18 @@ class SetupPages:
             )
         if drawer_id == "smart1cloud":
             return pages.smart1cloud_drawer(setup)
-        look = self._looks.get(name)
         if drawer_id == "discover":
-            domains = look.domains if look else []
-            return pages.discover_drawer(setup, domains, view.get("what", ""))
+            domains, note = [], ""
+            if setup.environment.type == "mds":
+                known = await self._known_domains(name)
+                domains, note = known.names, known.problem
+                if not domains and known.task and not known.task.done():
+                    note = (
+                        "Convoy is still asking the primary server for its domains. Open this "
+                        "again in a moment."
+                    )
+            return pages.discover_drawer(setup, domains, view.get("what", ""), note)
+        look = self._looks.get(name)
         if look is None or not look.found:
             raise ValueError("Nothing was found yet, or Majakka restarted since. Look again.")
         left = setup.left(look.found)
@@ -335,7 +375,11 @@ class SetupPages:
                 return await self._save(setup_path(name, "smart1cloud"), body, done, secret)
             case "discover":
                 kind = "servers" if params.get("what") == "servers" else "firewalls"
-                self._start(name, Look(kind), params.get("domain", "").strip())
+                domain = params.get("domain", "").strip() if kind == "firewalls" else ""
+                if kind == "firewalls" and "domain" in params and not domain:
+                    errors = {"domain": "Choose the domain to look in."}
+                    return ActionResult(ok=False, message="", errors=errors)
+                self._start(name, Look(kind), domain)
                 return ActionResult(message="Convoy asks the server…", changed=False)
             case "add_found":
                 return await self._add_found(name, params)
@@ -554,10 +598,13 @@ class SetupPages:
             "login_username": _given(params, "login_username"),
             "account_username": _given(params, "account_username"),
         }
-        secret = {k: params.get(k, "") for k in ("login_password", "account_password")}
-        if len(secret["account_password"]) < 8:
-            errors = {"account_password": "Enter at least 8 characters."}
-            return ActionResult(ok=False, message="", errors=errors)
+        secret = {"login_password": params.get("login_password", "")}
+        password = params.get("account_password", "")
+        if password:
+            secret["account_password"] = password
+            if len(password) < 8:
+                errors = {"account_password": "Enter at least 8 characters."}
+                return ActionResult(ok=False, message="", errors=errors)
         path = setup_path(name, "bootstrap-server")
         login = params.get("credential_name", "").strip() or body["account_username"]
         # Not which set is overwritten: the same again after a lost answer is the same request.
@@ -566,6 +613,10 @@ class SetupPages:
             setup = await api.get(setup_path(name), Setup)
             pending = await self._requests.pending(api, path, about)
         stores = setup.environment.store_credentials
+        there = None
+        if not stores and not password:
+            errors = {"account_password": "Convoy only generates one if it can store it."}
+            return ActionResult(ok=False, message="", errors=errors)
         if stores:
             secret["expert_password"] = params.get("expert_password", "")
             if not secret["expert_password"]:
@@ -573,11 +624,19 @@ class SetupPages:
                 return ActionResult(ok=False, message="", errors=errors)
             body["credential_set"] = login
             there = _same_login(setup, body["account_username"], login)
-            # An earlier attempt may have stored it, and is asked for again as it was.
-            if there and not pending:
+        # An earlier attempt may have stored it, and made the account: it goes out as it was.
+        if not pending:
+            if params.get("confirmed") != "true":
+                exists = await self._has_account(name, body, secret["login_password"])
+                if there or exists is not False:
+                    user, address = body["account_username"], body["address"]
+                    question = _before_bootstrap(setup, there, login, exists, user, address)
+                    return ActionResult(message="", ask=question)
+            if _CLAIM in params and params[_CLAIM] != "true":
+                return ActionResult(ok=False, message=_NOT_TAKEN)
+            body["claim"] = params.get(_CLAIM) == "true"
+            if there:
                 chosen = params.get("chosen", "")
-                if params.get("confirmed") != "true" or not chosen:
-                    return ActionResult(message="", ask=_overwrite(setup, there, login))
                 if chosen == _NEW:
                     body["credential_set"] = login = _unused(setup, login)
                 elif chosen == _OVER + there.revision:
@@ -596,6 +655,49 @@ class SetupPages:
             credential_set=login if stores and not sent.earlier else "",
         )
         return self._guide(name, guide, sent.earlier)
+
+    async def _has_account(
+        self, name: str, of: Mapping[str, Any], password: str, timeout: float = _CHECK
+    ) -> bool | None:
+        """Whether the account is on the server already. None: nobody knows. Changes nothing.
+        Raises ApiError, such as if the server refuses the login."""
+        keys = ("address", "ssh_port", "login_username", "account_username")
+        body = {k: of[k] for k in keys if k in of}
+        if "account_username" not in of:
+            body["credential_set"] = of["credential_set"]
+        path = setup_path(name, "bootstrap-server", "check")
+        async with self._plugin.api() as api:
+            try:
+                async with asyncio.timeout(timeout):
+                    said = await api.change(
+                        path,
+                        dict[str, Any],
+                        body | {"login_password": password},
+                        self._plugin.user(),
+                        timeout=timeout,
+                    )
+            except (ConnectionError, TimeoutError):
+                return None
+        return None if said.get("exists") is None else bool(said["exists"])
+
+    async def _have_account(
+        self, name: str, found: list[Found], login: str, password: str, credential_set: str
+    ) -> list[str]:
+        """Those that have it, or may have it."""
+        at_once = asyncio.Semaphore(_CHECKS)
+        until = monotonic() + _CHECK_ALL
+
+        async def one(f: Found) -> bool:
+            of = {"address": f.address, "login_username": login, "credential_set": credential_set}
+            async with at_once:
+                try:
+                    left = max(until - monotonic(), 0.01)
+                    return await self._has_account(name, of, password, left) is not False
+                except ApiError:  # its job says what is wrong, and changes nothing
+                    return False
+
+        has = await asyncio.gather(*(one(f) for f in found))
+        return [f.name for f, there in zip(found, has, strict=True) if there]
 
     async def _connect_primary(self, name: str, params: Mapping[str, str]) -> ActionResult:
         server, address = _given(params, "name"), _given(params, "address")
@@ -646,8 +748,23 @@ class SetupPages:
         if login and not params.get("credential_set"):
             errors = {"credential_set": "Choose which account Convoy makes on them."}
             return ActionResult(ok=False, message="", errors=errors)
-        if login and not await self._plugin.convoy_is(_STORES_ACCOUNT):
-            raise ValueError("Bootstrapping them here needs Convoy 1.12.0 or later.")
+        if login and not await self._plugin.convoy_is(_ACCOUNTS):
+            raise ValueError("Bootstrapping them here needs Convoy 1.13.0 or later.")
+        if login and params.get("confirmed") != "true":
+            there = await self._have_account(
+                name, [look.found[n] for n in chosen], login, password, params["credential_set"]
+            )
+            look.claims = set(there)
+            if there:
+                question = Question(
+                    text=f"Take over the account of {params['credential_set']} on "
+                    f"{', '.join(there)}?",
+                    note=f"It is there already, or Convoy cannot tell. {_RESET}",
+                    options=[_take_over("Take it over and reset its password")],
+                )
+                return ActionResult(message="", ask=question)
+        elif login and look.claims and params.get(_CLAIM) != "true":
+            return ActionResult(ok=False, message=_NOT_TAKEN)
         until = monotonic() + _ADDING
         added, failed = list[str](), list[str]()
         jobs: dict[str, Job] = {}
@@ -665,7 +782,7 @@ class SetupPages:
             try:
                 if login:
                     jobs[f.name] = await self._bootstrap_found(
-                        name, f, login, password, params["credential_set"]
+                        name, f, login, password, params["credential_set"], f.name in look.claims
                     )
             except (ApiError, ConnectionError) as exc:
                 failed.append(f"the account on {f.name}: {exc}")  # added all the same, as in Convoy
@@ -690,13 +807,20 @@ class SetupPages:
         return ActionResult(message=message)
 
     async def _bootstrap_found(
-        self, name: str, found: Found, login: str, password: str, credential_set: str
+        self,
+        name: str,
+        found: Found,
+        login: str,
+        password: str,
+        credential_set: str,
+        claim: bool,
     ) -> Job:
         """With the account that Convoy has stored, so its password does not come along."""
         body = {
             "address": found.address,
             "login_username": login,
             "credential_set": credential_set,
+            "claim": claim,
         }
         path = setup_path(name, "bootstrap-server")
         sent = await self._begin(path, body, str(body), {"login_password": password})
@@ -787,6 +911,12 @@ _THROUGH_MANAGEMENT = (
     "login on the firewall. If the account is there already, it gets this password."
 )
 _NEW, _OVER = "new", "over:"  # before the revision of the set to overwrite
+_CLAIM = "claim"
+_RESET = (
+    "Convoy resets its password and gives it the admin role. Whoever or whatever uses it now "
+    "cannot sign in with the old password any more."
+)
+_NOT_TAKEN = "Nothing was changed. Enter another username to keep the account as it is."
 
 
 def _job_href(job_id: str) -> str:
@@ -813,12 +943,40 @@ def _unused(setup: Setup, name: str) -> str:
     return free
 
 
+def _take_over(label: str) -> InputField:
+    return InputField(name=_CLAIM, label=label, type=FieldType.BOOL, default=True)
+
+
+def _before_bootstrap(
+    setup: Setup,
+    there: CredentialSet | None,
+    name: str,
+    exists: bool | None,
+    user: str,
+    address: str,
+) -> Question:
+    """``there``: a credential set for it. ``exists``: the account on the server."""
+    stored = _overwrite(setup, there, name) if there else None
+    if exists is False and stored:
+        return stored
+    what = "already exists" if exists else "may already exist, as Convoy cannot tell,"
+    text = f"The account {user} {what} on {address}. Take it over?"
+    if stored:
+        text = f"{text} {stored.text}"
+    return Question(
+        text=text,
+        note=" ".join(filter(None, [_RESET, stored and stored.note])),
+        options=[_take_over(f"Take over {user} and reset its password")],
+        choices=stored.choices if stored else [],
+    )
+
+
 def _overwrite(setup: Setup, there: CredentialSet, name: str) -> Question:
     note = ""
     if there.used_by:
         note = (
             f"{there.name} is used by {', '.join(there.used_by)}. If you overwrite it, Convoy "
-            "signs in to them with the new password too."
+            "signs in to them with the new password too, so bootstrap those again."
         )
     return Question(
         text=f"Convoy already has the credential set {there.name}, with the user "
@@ -860,9 +1018,7 @@ def _look_blocks(setup: Setup, look: Look | None) -> list[Text | Buttons]:
         return [Text(text="The Management API can be reached.")]
     if look.warnings:
         blocks += [pages.warning("Convoy has something to say about it."), _says(name, look)]
-    if look.domains and not look.found:
-        blocks.append(Text(text="Now look again, and choose one of the domains."))
-    elif left:
+    if left:
         label = f"Choose from {len(left)} found"
         blocks.append(Buttons(items=[Button(drawer="found", label=label, primary=True, params=at)]))
     elif not look.warnings:
