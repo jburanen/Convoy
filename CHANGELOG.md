@@ -9,6 +9,28 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.9.1
+
+**The Majakka plugin (0.3.0) covers everyday patching.** It needs
+Convoy 1.9.0 or later, and Majakka with plugin API 9.18.
+
+- It matches Majakka's hosts to Convoy's by address, and takes part in Majakka's
+  own update jobs.
+- **It only installs a package that someone chose.** An update job without one
+  installs nothing, and names the packages that are ready.
+- New: uninstall, Deployment Agent updates, import from Check Point's cloud, and a
+  page to upload, keep and delete packages. Uploads go from the browser straight
+  to Convoy, and need the new setting **Address for browsers**.
+- A lost answer or a restart of Majakka can't start anything twice.
+- Convoy's own jobs are shown live with their log, and with the name of who
+  started them.
+
+See [its README](integrations/majakka/majakka_convoy/README.md).
+
+**The upload limit is now 5 GB, where it was 16 GB.** That goes for uploads in
+Convoy's own UI too. For larger packages, set `CONVOY_MAX_UPLOAD_BYTES` in `.env`.
+Packages that are already stored stay.
+
 ## v1.9.0
 
 **Back up the data volume before you update.** The database moves to schema v38,

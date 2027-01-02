@@ -2,13 +2,12 @@
   "id": "convoy",
   "short_name": "convoy",
   "long_name": "Convoy",
-  "icon": "<path d=\"M2 6h12v10H2zM14 10h4l4 3v3h-8z\"/><circle cx=\"6.5\" cy=\"17.5\" r=\"1.8\"/><circle cx=\"17.5\" cy=\"17.5\" r=\"1.8\"/>",
-  "version": "0.1.0",
-  "description": "Import and install hotfixes and upgrades on Check Point management servers and firewalls, through Convoy.",
+  "icon": "<path transform=\"scale(.75)\" stroke-width=\"2.4\" d=\"M16 1.5 27 5.5v8.2c0 8.1-4.7 13.9-11 16.8-6.3-2.9-11-8.7-11-16.8V5.5Z\"/><g transform=\"translate(6.75 6.75) scale(.4375)\" stroke-width=\"3.4\"><path d=\"M23 4v6h-6M1 20v-6h6\"/><path d=\"M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15\"/></g>",
+  "version": "0.3.0",
+  "description": "Upload, import, install and uninstall hotfixes and upgrades on Check Point management servers and firewalls, through Convoy.",
   "capabilities": [
-    "firewall"
+    "patching"
   ],
-  "api_version": "9.7",
   "author": "Convoy contributors",
   "homepage": "https://github.com/jburanen/convoy",
   "source_url": "https://github.com/jburanen/convoy/tree/main/integrations/majakka/majakka_convoy",
@@ -23,8 +22,16 @@
       "name": "token",
       "label": "API token",
       "type": "secret",
-      "help": "Made in Convoy with the button API tokens. With the scope Read, this plugin only shows things. With Deploy, it can import and install too.",
+      "help": "Made in Convoy with the button API tokens. With the scope Read, this plugin only shows things. With Deploy, it can change things too.",
       "max_length": 200
+    },
+    {
+      "name": "browser",
+      "label": "Address for browsers",
+      "help": "Only needed to upload packages: they go from the browser straight to Convoy at this address, without a path. If you open Majakka over HTTPS, it has to be HTTPS too. Convoy needs the address of Majakka as CONVOY_MAJAKKA_URL.",
+      "placeholder": "https://convoy.example.lan",
+      "max_length": 300,
+      "browser_address": true
     },
     {
       "name": "certificate",
@@ -85,6 +92,58 @@
         "check"
       ],
       "kind": "table"
+    },
+    {
+      "id": "upload",
+      "title": "Upload",
+      "description": "Send packages from the browser straight to Convoy.",
+      "min_width": 360,
+      "width": 12.0,
+      "height": 2.0,
+      "fit": "height",
+      "actions": [
+        "upload"
+      ],
+      "page": "packages",
+      "kind": "form"
+    },
+    {
+      "id": "packages",
+      "title": "Packages",
+      "description": "The packages that are stored in Convoy, to keep or delete.",
+      "min_width": 480,
+      "width": 12.0,
+      "height": 7.0,
+      "fit": "window",
+      "refresh_seconds": 30,
+      "actions": [
+        "keep",
+        "delete"
+      ],
+      "page": "packages",
+      "kind": "table"
+    },
+    {
+      "id": "job",
+      "title": "Deployment",
+      "description": "One job of Convoy, with its log.",
+      "min_width": 480,
+      "width": 12.0,
+      "height": 7.0,
+      "fit": "window",
+      "refresh_seconds": 15,
+      "page": "job",
+      "kind": "text"
+    }
+  ],
+  "pages": [
+    {
+      "id": "packages",
+      "title": "Packages in Convoy"
+    },
+    {
+      "id": "job",
+      "title": "Deployment"
     }
   ],
   "drawers": [
@@ -92,58 +151,58 @@
       "id": "import",
       "title": "Import on",
       "actions": [
-        "import"
+        "import",
+        "import_cloud"
       ]
     },
     {
       "id": "install",
       "title": "Install on",
       "actions": [
-        "install"
+        "apply"
+      ]
+    },
+    {
+      "id": "uninstall",
+      "title": "Uninstall from",
+      "actions": [
+        "uninstall"
+      ]
+    },
+    {
+      "id": "agent",
+      "title": "Update the Deployment Agent on",
+      "actions": [
+        "agent"
       ]
     }
   ],
   "actions": [
     {
       "short_name": "list",
-      "name": "Read the hosts and packages",
-      "description": "Read what Convoy knows. It contacts no host for this.",
+      "name": "Read the packages in Convoy",
+      "description": "Read what Convoy knows about the hosts. It contacts none for this.",
+      "uses_hosts": true,
       "workflow": true,
       "timeout_seconds": 120,
       "reads_only": true
     },
     {
       "short_name": "check",
-      "name": "Check a host again",
-      "description": "Let Convoy look at the version and the packages of a host now.",
+      "name": "Check a Check Point host",
+      "description": "Let Convoy look at the version and the packages of the host now.",
+      "uses_hosts": true,
       "workflow": true,
-      "inputs": [
-        {
-          "name": "host",
-          "label": "Host in Convoy",
-          "help": "The environment and the name of the host, as in Convoy.",
-          "placeholder": "default/fw-01",
-          "required": true,
-          "suggest": "plugin"
-        }
-      ],
       "timeout_seconds": 360,
       "reads_only": true
     },
     {
       "short_name": "import",
-      "name": "Import a package",
-      "description": "Let Convoy copy one of its packages to a host, ready to install, and wait until it is there. Nothing restarts.",
+      "name": "Import a Check Point package",
+      "description": "Let Convoy copy one of its packages to the host, ready to install, and wait until it is there. Nothing restarts.",
+      "uses_hosts": true,
       "workflow": true,
       "inputs": [
-        {
-          "name": "host",
-          "label": "Host in Convoy",
-          "help": "The environment and the name of the host, as in Convoy.",
-          "placeholder": "default/fw-01",
-          "required": true,
-          "suggest": "plugin"
-        },
         {
           "name": "package",
           "label": "Package",
@@ -155,24 +214,33 @@
       "timeout_seconds": 21600
     },
     {
-      "short_name": "install",
-      "name": "Install a package",
-      "description": "Let Convoy install a package that is ready on one host, and wait until it is done. The host may restart. Use a step for each host: the next one only starts if this one went well.",
+      "short_name": "import_cloud",
+      "name": "Import a package from Check Point's cloud",
+      "description": "Let the host get a package from Check Point's cloud, ready to install, and wait until it is there. Not for Spark firewalls. Nothing restarts.",
+      "uses_hosts": true,
       "workflow": true,
       "inputs": [
         {
-          "name": "host",
-          "label": "Host in Convoy",
-          "help": "The environment and the name of the host, as in Convoy.",
-          "placeholder": "default/fw-01",
+          "name": "package",
+          "label": "Package",
+          "help": "Its name, as Check Point has it.",
           "required": true,
-          "suggest": "plugin"
-        },
+          "max_length": 300
+        }
+      ],
+      "timeout_seconds": 21600
+    },
+    {
+      "short_name": "apply",
+      "name": "Install a Check Point package",
+      "description": "Let Convoy install a package that is ready on the host, and wait until it is done. For a cluster, use a step for each member, the standby one first: the next step only starts if this one went well.",
+      "uses_hosts": true,
+      "workflow": true,
+      "inputs": [
         {
           "name": "package",
           "label": "Package",
-          "help": "As it is listed as ready, or the file that it was imported from.",
-          "required": true,
+          "help": "As it is listed as ready, or the file that it was imported from. If empty, nothing is installed, and the result names the packages that are ready.",
           "suggest": "plugin"
         },
         {
@@ -180,6 +248,13 @@
           "label": "Only check whether it could be installed",
           "type": "bool",
           "default": true
+        },
+        {
+          "name": "allow_reboot",
+          "label": "The host may restart",
+          "type": "bool",
+          "help": "Nothing is installed without this, as most packages need it.",
+          "default": false
         },
         {
           "name": "verify_first",
@@ -196,7 +271,66 @@
         }
       ],
       "timeout_seconds": 43200,
-      "simulates_with": "dry_run"
+      "simulates_with": "dry_run",
+      "patches": true,
+      "restarts_with": "allow_reboot"
+    },
+    {
+      "short_name": "uninstall",
+      "name": "Uninstall a Check Point package",
+      "description": "Let Convoy uninstall a package from the host, and wait until it is done. The host may restart.",
+      "uses_hosts": true,
+      "inputs": [
+        {
+          "name": "package",
+          "label": "Package",
+          "required": true
+        },
+        {
+          "name": "dry_run",
+          "label": "Only check whether it could be uninstalled",
+          "type": "bool",
+          "default": true
+        },
+        {
+          "name": "allow_reboot",
+          "label": "The host may restart",
+          "type": "bool",
+          "default": false
+        }
+      ],
+      "timeout_seconds": 43200,
+      "simulates_with": "dry_run",
+      "restarts_with": "allow_reboot"
+    },
+    {
+      "short_name": "agent",
+      "name": "Update the Deployment Agent",
+      "description": "Let Convoy update CPUSE's Deployment Agent on the host, and wait until it is done. The host does not restart.",
+      "uses_hosts": true,
+      "inputs": [
+        {
+          "name": "package",
+          "label": "Package",
+          "help": "If empty, the newest from Check Point's cloud."
+        }
+      ],
+      "timeout_seconds": 7200
+    },
+    {
+      "short_name": "upload",
+      "name": "Upload packages to Convoy",
+      "description": "Send packages from the browser straight to Convoy."
+    },
+    {
+      "short_name": "keep",
+      "name": "Keep a package in Convoy",
+      "description": "Keep a package until someone deletes it, or let Convoy delete it after its usual time."
+    },
+    {
+      "short_name": "delete",
+      "name": "Delete a package from Convoy",
+      "description": "Delete a package that is stored in Convoy. Hosts keep theirs."
     },
     {
       "short_name": "cancel",
@@ -205,7 +339,29 @@
     }
   ],
   "sidebar": true,
+  "os_types": [
+    {
+      "id": "check_point",
+      "label": "Check Point",
+      "description": "A management server or firewall that is set up in Convoy. Majakka never signs in to it: Convoy does.",
+      "fields": [
+        {
+          "name": "convoy_name",
+          "label": "Name in Convoy",
+          "help": "The environment and the name. Only needed if Convoy has another address for it, or several hosts with the same address.",
+          "placeholder": "default/fw-01",
+          "max_length": 300
+        }
+      ]
+    }
+  ],
+  "uses_hosts": true,
   "refresh": {
-    "action": "list"
-  }
+    "action": "list",
+    "schedule": "*/30 * * * *"
+  },
+  "enriches": [
+    "updates"
+  ],
+  "api_version": "9.18"
 }

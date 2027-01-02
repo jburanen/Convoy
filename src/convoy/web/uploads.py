@@ -40,7 +40,7 @@ from .api_tokens import ApiTokenManager, TokenScope
 # filling /data, which also holds the SQLite DB and the job archive, not to
 # second-guess a legitimate package. Overridable for deployments with unusually
 # large images.
-MAX_UPLOAD_BYTES = int(compat_env().get("CONVOY_MAX_UPLOAD_BYTES") or 16 * 1024**3)
+MAX_UPLOAD_BYTES = int(compat_env().get("CONVOY_MAX_UPLOAD_BYTES") or 5 * 1024**3)
 # Keep this much free beyond the incoming file, so an upload that just fits
 # doesn't leave the DB with nowhere to write.
 _FREE_SPACE_MARGIN = 1 * 1024**3
