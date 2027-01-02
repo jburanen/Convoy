@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from ..concurrency import HostFacts, plan_locks
 from ..errors import CredentialError, OrchestratorError, TransportError
 from ..jobs import JobContext, JobRunner
-from ..store import JobRecord
+from ..store import JobRecord, RequestKey
 from ..transport.ssh import require_ok
 from .common import EnvironmentRegistry
 from .provisioning import (
@@ -154,7 +154,13 @@ class ApiAccessService:
         is_mds = self._registry.get(environment).is_mds
         return render_repair_commands(is_mds=is_mds)
 
-    def submit_repair(self, environment: str, *, triggered_by: str | None = None) -> JobRecord:
+    def submit_repair(
+        self,
+        environment: str,
+        *,
+        triggered_by: str | None = None,
+        request: RequestKey | None = None,
+    ) -> JobRecord:
         connector = self._registry.get(environment)
         primary = connector.primary_mgmt_host()
         return self.runner.submit(
@@ -169,6 +175,7 @@ class ApiAccessService:
                 environment,
                 HostFacts(name=primary.name, is_mgmt=True, is_primary=True),
             ),
+            request=request,
         )
 
     # -- job handler --------------------------------------------------------------

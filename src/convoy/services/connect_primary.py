@@ -31,7 +31,8 @@ from ..credentials import CredentialBundle, CredentialStore, JobCredentialVault
 from ..errors import JobError, OrchestratorError, StoreError
 from ..jobs import JobContext, JobRunner
 from ..reporting import get_logger
-from ..store import JobRecord, Store
+from ..revisions import UNCHECKED, Expected, check_revision, host_revision, setup_change
+from ..store import JobRecord, RequestKey, Store
 from ..transport.ssh import require_ok
 from .common import EnvironmentRegistry, job_run_credentials, submit_host_job
 from .environments import EnvironmentManager
@@ -97,6 +98,7 @@ class PrimaryConnectService:
         self._reveal = _ApiKeyReveal()
         runner.register(JOB_CONNECT_PRIMARY, self._connect_job)
 
+    @setup_change
     def submit_connect_primary(
         self,
         environment: str,
@@ -111,6 +113,9 @@ class PrimaryConnectService:
         confirm_address_change: bool = False,
         credentials: CredentialBundle | None = None,
         triggered_by: str | None = None,
+        reveal: bool = True,
+        expected: Expected = UNCHECKED,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         # An environment is entirely SMS or entirely Multi-Domain, so its
         # primary's role is fixed by that kind — the UI only offers the one
@@ -133,6 +138,7 @@ class PrimaryConnectService:
         # connect. Adding a new server, or reconnecting to the same address, is
         # unaffected.
         existing = self._store.get_env_host(environment, name)
+        check_revision(f"server {name!r}", host_revision(existing), expected)
         if (
             existing is not None
             and existing.address.strip() != address.strip()
@@ -179,10 +185,14 @@ class PrimaryConnectService:
                 "username": ssh_user,
                 "is_mds": is_mds,
                 "credential_set": credential_set,
+                # False for the automation API, which never answers with a key:
+                # there the credential set is the only place it goes to.
+                "reveal": reveal,
             },
             credentials=credentials,
             triggered_by=triggered_by,
             require_expert=True,  # mgmt_cli is bash-native
+            request=request,
         )
 
     def reveal_api_key(self, job_id: str, *, requested_by: str | None = None) -> str | None:
@@ -226,6 +236,7 @@ class PrimaryConnectService:
         username = str(ctx.job.params["username"])
         is_mds = bool(ctx.job.params["is_mds"])
         credential_set = ctx.job.params.get("credential_set")
+        reveal = bool(ctx.job.params.get("reveal", True))
 
         creds = job_run_credentials(connector, self._vault, ctx.job)
         session_file = new_api_session_file()
@@ -274,6 +285,8 @@ class PrimaryConnectService:
                 self._credentials.put_set(environment, str(credential_set), api_key=api_key)
                 ctx.log(f"saved the new API key to credential set {credential_set!r}")
             except OrchestratorError as exc:
+                if not reveal:
+                    raise
                 # Best-effort: the key is still recoverable via reveal_api_key
                 # below, so a save failure here is a warning, not a job failure.
                 # Never include the key itself in this message.
@@ -281,4 +294,5 @@ class PrimaryConnectService:
                     f"could not save API key to credential set {credential_set!r}: {exc}",
                     level="warning",
                 )
-        self._reveal.put(ctx.job.id, api_key)
+        if reveal:
+            self._reveal.put(ctx.job.id, api_key)

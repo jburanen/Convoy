@@ -38,7 +38,6 @@ from ..credentials import (
     Credential,
     CredentialBundle,
     CredentialKind,
-    CredentialSetInfo,
     CredentialStore,
     JobCredentialVault,
     load_master_key,
@@ -48,6 +47,7 @@ from ..errors import (
     CDTError,
     CredentialError,
     InventoryError,
+    ItemChangedError,
     JobConflictError,
     JobError,
     OrchestratorError,
@@ -60,6 +60,13 @@ from ..jobs import JobRunner
 from ..packages import PackageStore
 from ..release_check import ReleaseChecker
 from ..reporting import configure_logging, get_logger, resolve_log_level
+from ..revisions import (
+    UNCHECKED,
+    Expected,
+    credential_set_revision,
+    environment_revision,
+    host_revision,
+)
 from ..services.api_access import ApiAccessService
 from ..services.automation import AutomationService
 from ..services.cdt_ops import CDTService
@@ -84,6 +91,7 @@ from ..services.provisioning import (
     render_mgmt_api_commands,
 )
 from ..services.s1c import Smart1CloudService
+from ..services.setup import SetupService
 from ..services.spark_patching import SparkPatchingService
 from ..services.state_refresh import StateRefreshService
 from ..store import (
@@ -97,6 +105,7 @@ from ..store import (
 )
 from ..transport.ssh import forget_host_key, set_known_hosts_path
 from . import uploads
+from .api_setup import build_setup_router
 from .api_tokens import ApiTokenManager, TokenScope
 from .api_v1 import API_PREFIX, build_router
 from .auth import (
@@ -213,7 +222,19 @@ async def _reap_idle_sessions(
 # -- request/response bodies -------------------------------------------------------
 
 
-class CredentialSetIn(BaseModel):
+class Revised(BaseModel):
+    """What changes an item of the setup. ``revision`` is the one it was read
+    with, or null if it must not exist yet; the change is refused (409) if that
+    is no longer so (revisions.py). The UI always sends it."""
+
+    revision: str | None = None
+
+    @property
+    def expected(self) -> Expected:
+        return self.revision if "revision" in self.model_fields_set else UNCHECKED
+
+
+class CredentialSetIn(Revised):
     """Create/replace a named login set. A set needs an SSH secret or an API
     key; a set carrying an SSH secret needs exactly one (password or private
     key) plus an expert-mode password, since every stored host is a management
@@ -327,11 +348,11 @@ class QueryRequest(OperationCredentials):
     pass  # live-state query bodies carry only (optional) credentials
 
 
-class ClusterNameRequest(BaseModel):
+class ClusterNameRequest(Revised):
     cluster_name: str | None = None  # None clears a manually-set name
 
 
-class FirewallDomainRequest(BaseModel):
+class FirewallDomainRequest(Revised):
     mds_domain: str | None = None  # None clears a manually-set domain
 
 
@@ -340,7 +361,7 @@ class CandidatesIn(OperationCredentials):
     rows: list[list[str]]  # row order == deployment order
 
 
-class CredentialStorageIn(BaseModel):
+class CredentialStorageIn(Revised):
     enabled: bool
 
 
@@ -374,7 +395,7 @@ class ProvisionRequest(BaseModel):
     password: str = Field(min_length=1)  # only hashed, never stored or echoed
 
 
-class EnvironmentIn(BaseModel):
+class EnvironmentIn(Revised):
     name: str
     # Ignored by the rename endpoint (name-only); create uses it to declare the
     # environment's kind up front. See EnvironmentKindIn for changing it later.
@@ -393,7 +414,7 @@ class EnvironmentAccessIn(BaseModel):
     api_only: bool
 
 
-class EnvironmentTypeIn(BaseModel):
+class EnvironmentTypeIn(Revised):
     """Both flags at once — the UI offers them as a single three-way choice
     (SmartCenter / Multi-Domain / Smart-1 Cloud) rather than two checkboxes,
     so it has to apply them together. See the /type endpoint."""
@@ -402,7 +423,7 @@ class EnvironmentTypeIn(BaseModel):
     api_only: bool
 
 
-class Smart1CloudConnectIn(BaseModel):
+class Smart1CloudConnectIn(Revised):
     """The three facts an operator copies off one Smart-1 Cloud screen
     (Settings → API & SmartConsole). See services/s1c.py."""
 
@@ -413,7 +434,7 @@ class Smart1CloudConnectIn(BaseModel):
     api_key: SecretStr
 
 
-class SkipVerifyDefaultIn(BaseModel):
+class SkipVerifyDefaultIn(Revised):
     skip_verify_by_default: bool
 
 
@@ -421,7 +442,7 @@ class FlightChecksDefaultIn(BaseModel):
     flight_checks: list[FlightCheck]
 
 
-class EnvServerIn(BaseModel):
+class EnvServerIn(Revised):
     name: str
     address: str
     # One of the seven management-plane roles (see inventory.Role); legacy
@@ -455,7 +476,7 @@ class AcceptHostKeyRequest(BaseModel):
     confirmed: bool = False
 
 
-class ConnectPrimaryIn(OperationCredentials):
+class ConnectPrimaryIn(OperationCredentials, Revised):
     name: str
     address: str
     role: str = "primary_sms"  # primary_sms or primary_mds only
@@ -499,7 +520,7 @@ class DiscoverFirewallsIn(BaseModel):
     domain: str | None = None
 
 
-class FirewallIn(BaseModel):
+class FirewallIn(Revised):
     name: str
     address: str
     # One of the firewall roles (see inventory.FIREWALL_ROLES).
@@ -768,6 +789,23 @@ def create_app(
             agent=da_service,
             packages=pkgs_jobs,
             store=store,
+        )
+        app.state.setup = SetupService(
+            store=store,
+            registry=registry,
+            environments=env_manager,
+            firewalls=firewall_manager,
+            credentials=credentials,
+            locked_reason=getattr(app.state, "credentials_error", None),
+            auth_enabled=auth is not None,
+            hosts=prov_jobs,
+            credential_jobs=cred_jobs,
+            primary=primary_connect,
+            api_access=api_access,
+            mgmt_bootstrap=mgmt_bootstrap,
+            firewall_bootstrap=firewall_bootstrap,
+            smart1cloud=smart1_cloud,
+            discovery=discovery,
         )
         app.state.upload_tickets = UploadTickets()
         app.state.majakka_origin = cfg.majakka_origin
@@ -1052,7 +1090,7 @@ def _map_error(exc: OrchestratorError) -> HTTPException:
         status = 502
     elif isinstance(exc, StoreError):
         status = 404 if "not found" in str(exc) else 400
-    elif isinstance(exc, JobConflictError):
+    elif isinstance(exc, JobConflictError | ItemChangedError):
         status = 409
     elif isinstance(exc, JobError):
         status = 400
@@ -1281,6 +1319,7 @@ def _register_routes(app: FastAPI) -> None:
                 "api_only": _registry(request).get(env).api_only,
                 "skip_verify_by_default": env in rows and rows[env].skip_verify_by_default,
                 "flight_checks_default": rows[env].flight_checks_default if env in rows else [],
+                "revision": environment_revision(store, rows.get(env)),
             }
             for env in _registry(request).names()
         ]
@@ -1306,15 +1345,17 @@ def _register_routes(app: FastAPI) -> None:
     def rename_environment(env: str, body: EnvironmentIn, request: Request) -> dict[str, str]:
         """Servers, credentials, and job history move with the new name."""
         try:
-            name = _envmgr(request).rename_environment(env, body.name)
+            name = _envmgr(request).rename_environment(env, body.name, expected=body.expected)
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
         return {"name": name}
 
     @app.delete("/api/environments/{env}")
-    def delete_environment(env: str, request: Request) -> dict[str, bool]:
+    def delete_environment(
+        env: str, request: Request, revision: str | None = None
+    ) -> dict[str, bool]:
         try:
-            _envmgr(request).delete_environment(env)
+            _envmgr(request).delete_environment(env, expected=revision or UNCHECKED)
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
         return {"deleted": True}
@@ -1333,7 +1374,9 @@ def _register_routes(app: FastAPI) -> None:
                 "(CONVOY_LDAP_*) before enabling storage for any environment",
             )
         try:
-            purged = _envmgr(request).set_credential_storage(env, body.enabled)
+            purged = _envmgr(request).set_credential_storage(
+                env, body.enabled, expected=body.expected
+            )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
         return {"enabled": body.enabled, "purged_credentials": purged}
@@ -1360,7 +1403,9 @@ def _register_routes(app: FastAPI) -> None:
         three-way choice over them — so it needs to apply both without an
         intermediate state that is neither of the two."""
         try:
-            _envmgr(request).set_environment_type(env, is_mds=body.is_mds, api_only=body.api_only)
+            _envmgr(request).set_environment_type(
+                env, is_mds=body.is_mds, api_only=body.api_only, expected=body.expected
+            )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
         return {"is_mds": body.is_mds, "api_only": body.api_only}
@@ -1387,7 +1432,9 @@ def _register_routes(app: FastAPI) -> None:
         chronically fail `installer verify` for reasons unrelated to the
         install itself. Purely a UI default; never skips verify on its own."""
         try:
-            _envmgr(request).set_skip_verify_default(env, body.skip_verify_by_default)
+            _envmgr(request).set_skip_verify_default(
+                env, body.skip_verify_by_default, expected=body.expected
+            )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
         return {"skip_verify_by_default": body.skip_verify_by_default}
@@ -1415,6 +1462,8 @@ def _register_routes(app: FastAPI) -> None:
                     "role": h.role,
                     "ssh_user": h.ssh_user,
                     "ssh_port": h.ssh_port,
+                    "notes": h.notes,
+                    "revision": host_revision(h),
                 }
                 for h in _envmgr(request).list_servers(env)
             ]
@@ -1440,19 +1489,25 @@ def _register_routes(app: FastAPI) -> None:
                 credential_set=(
                     body.credential_set if "credential_set" in body.model_fields_set else UNSET
                 ),
+                expected=body.expected,
                 triggered_by=_current_user(request),
             )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
 
     @app.delete("/api/environments/{env}/servers/{name}")
-    def remove_env_server(env: str, name: str, request: Request) -> JobRecord:
+    def remove_env_server(
+        env: str, name: str, request: Request, revision: str | None = None
+    ) -> JobRecord:
         """Executes immediately as a tracked prov.delete job — see
         add_env_server above."""
         _require_env(request, env)
         try:
             return _prov_jobs(request).submit_delete_server(
-                env, name, triggered_by=_current_user(request)
+                env,
+                name,
+                triggered_by=_current_user(request),
+                expected=revision or UNCHECKED,
             )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
@@ -1490,6 +1545,10 @@ def _register_routes(app: FastAPI) -> None:
         manager: FirewallManager = request.app.state.firewall_manager
         return manager
 
+    def _firewall_revision(request: Request, env: str, name: str) -> str | None:
+        store: Store = request.app.state.store
+        return host_revision(store.get_firewall(env, name))
+
     @app.get("/api/environments/{env}/firewalls")
     def env_firewalls(env: str, request: Request) -> list[dict[str, Any]]:
         """Full editable firewall list for the environment editor."""
@@ -1502,6 +1561,8 @@ def _register_routes(app: FastAPI) -> None:
                     "ssh_user": h.ssh_user,
                     "ssh_port": h.ssh_port,
                     "tags": h.tags,
+                    "notes": h.notes,
+                    "revision": host_revision(h),
                 }
                 for h in _fwmgr(request).list_firewalls(env)
             ]
@@ -1528,19 +1589,25 @@ def _register_routes(app: FastAPI) -> None:
                 cluster_name=body.cluster_name,
                 mds_domain=body.mds_domain,
                 tags=body.tags,
+                expected=body.expected,
                 triggered_by=_current_user(request),
             )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
 
     @app.delete("/api/environments/{env}/firewalls/{name}")
-    def remove_firewall(env: str, name: str, request: Request) -> JobRecord:
+    def remove_firewall(
+        env: str, name: str, request: Request, revision: str | None = None
+    ) -> JobRecord:
         """Executes immediately as a tracked prov.delete job — see
         add_env_server above."""
         _require_env(request, env)
         try:
             return _prov_jobs(request).submit_delete_firewall(
-                env, name, triggered_by=_current_user(request)
+                env,
+                name,
+                triggered_by=_current_user(request),
+                expected=revision or UNCHECKED,
             )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
@@ -1653,6 +1720,7 @@ def _register_routes(app: FastAPI) -> None:
                 is_mds=is_mds,
                 confirm_address_change=body.confirm_address_change,
                 credentials=_build_credentials(body.credentials, body.name, env),
+                expected=body.expected,
                 triggered_by=_current_user(request),
             )
         except OrchestratorError as exc:
@@ -1692,6 +1760,7 @@ def _register_routes(app: FastAPI) -> None:
             "credential_set": conn.credential_set,
             "has_api_key": conn.has_api_key,
             "login_url": conn.login_url,
+            "revision": host_revision(request.app.state.store.get_env_host(env, conn.name)),
         }
 
     @app.post("/api/environments/{env}/smart1cloud/connect")
@@ -1706,6 +1775,7 @@ def _register_routes(app: FastAPI) -> None:
                 maas_prefix=body.maas_prefix,
                 tenant_uuid=body.tenant_uuid,
                 api_key=body.api_key.get_secret_value(),
+                expected=body.expected,
                 triggered_by=_current_user(request),
             )
         except OrchestratorError as exc:
@@ -2055,7 +2125,9 @@ def _register_routes(app: FastAPI) -> None:
         }
 
     @app.post("/api/env/{env}/firewalls/{name}/cluster-recheck")
-    async def firewall_cluster_recheck(env: str, name: str, request: Request) -> dict[str, Any]:
+    async def firewall_cluster_recheck(
+        env: str, name: str, request: Request, revision: str | None = None
+    ) -> dict[str, Any]:
         """Re-resolve a firewall's real cluster object name via the
         Management API only — the Firewalls panel's edit-modal "Re-check
         cluster membership" button, for firewalls that weren't auto-resolved
@@ -2080,11 +2152,21 @@ def _register_routes(app: FastAPI) -> None:
         )
         if cluster_name is not None:
             try:
-                _fwmgr(request).set_cluster_name(env, name, cluster_name)
+                _fwmgr(request).set_cluster_name(
+                    env, name, cluster_name, expected=revision or host_revision(fw_row)
+                )
             except OrchestratorError as exc:
                 raise _map_error(exc) from exc
-            return {"cluster_name": cluster_name, "resolved": True}
-        return {"cluster_name": fw_row.cluster_name if fw_row else None, "resolved": False}
+            return {
+                "cluster_name": cluster_name,
+                "resolved": True,
+                "revision": _firewall_revision(request, env, name),
+            }
+        return {
+            "cluster_name": fw_row.cluster_name if fw_row else None,
+            "resolved": False,
+            "revision": host_revision(fw_row),
+        }
 
     @app.post("/api/environments/{env}/hosts/{name}/accept-host-key")
     def accept_host_key(
@@ -2194,10 +2276,10 @@ def _register_routes(app: FastAPI) -> None:
         generic firewall edit save, matching cluster-name's manual field:
         ordinary edits never touch this field (see FirewallManager.set_domain)."""
         try:
-            _fwmgr(request).set_domain(env, name, body.mds_domain)
+            _fwmgr(request).set_domain(env, name, body.mds_domain, expected=body.expected)
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
-        return {"mds_domain": body.mds_domain}
+        return {"mds_domain": body.mds_domain, "revision": _firewall_revision(request, env, name)}
 
     @app.post("/api/env/{env}/firewalls/{name}/cluster-name")
     def firewall_set_cluster_name(
@@ -2209,10 +2291,13 @@ def _register_routes(app: FastAPI) -> None:
         save, matching "re-check": ordinary edits never touch this field
         (see set_cluster_name)."""
         try:
-            _fwmgr(request).set_cluster_name(env, name, body.cluster_name)
+            _fwmgr(request).set_cluster_name(env, name, body.cluster_name, expected=body.expected)
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
-        return {"cluster_name": body.cluster_name}
+        return {
+            "cluster_name": body.cluster_name,
+            "revision": _firewall_revision(request, env, name),
+        }
 
     @app.post("/api/env/{env}/firewalls/{name}/import", status_code=202)
     def firewall_import(env: str, name: str, body: ImportRequest, request: Request) -> JobRecord:
@@ -2490,9 +2575,17 @@ def _register_routes(app: FastAPI) -> None:
     # -- credential sets (named login objects; environment-scoped) --------------
 
     @app.get("/api/env/{env}/credentials")
-    def list_credential_sets(env: str, request: Request) -> list[CredentialSetInfo]:
+    def list_credential_sets(env: str, request: Request) -> list[dict[str, Any]]:
         _require_env(request, env)
-        return _credentials_or_503(request).list_sets(env)
+        _credentials_or_503(request)
+        store: Store = request.app.state.store
+        return [
+            {
+                **CredentialStore.info_of(row).model_dump(mode="json"),
+                "revision": credential_set_revision(row),
+            }
+            for row in store.list_credential_sets(env)
+        ]
 
     @app.put("/api/env/{env}/credentials")
     def put_credential_set(env: str, body: CredentialSetIn, request: Request) -> JobRecord:
@@ -2528,28 +2621,42 @@ def _register_routes(app: FastAPI) -> None:
                 expert_password=_reveal(body.expert_password),
                 api_key=_reveal(body.api_key),
                 default_if_none=body.default_if_none,
+                expected=body.expected,
                 triggered_by=_current_user(request),
             )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
 
     @app.post("/api/env/{env}/credentials/{name}/default")
-    def set_default_credential_set(env: str, name: str, request: Request) -> dict[str, str | None]:
+    def set_default_credential_set(
+        env: str, name: str, request: Request, revision: str | None = None
+    ) -> dict[str, str | None]:
         """Make a credential set the environment's default (assigned to new servers).
         Not job-tracked — a lightweight pointer flip, not an add/edit/delete."""
         _require_env(request, env)
-        store = _credentials_or_503(request)
-        if not store.set_default(env, name):
+        jobs = _cred_jobs(request)
+        try:
+            found = jobs.set_default(env, name, expected=revision or UNCHECKED)
+        except OrchestratorError as exc:
+            raise _map_error(exc) from exc
+        if not found:
             raise HTTPException(status_code=404, detail=f"credential set {name!r} not found")
         return {"default": name}
 
     @app.delete("/api/env/{env}/credentials/{name}")
-    def delete_credential_set(env: str, name: str, request: Request) -> JobRecord:
+    def delete_credential_set(
+        env: str, name: str, request: Request, revision: str | None = None
+    ) -> JobRecord:
         """Executes immediately as a tracked cred.delete job — see
         put_credential_set above."""
         _require_env(request, env)
         try:
-            return _cred_jobs(request).submit_delete(env, name, triggered_by=_current_user(request))
+            return _cred_jobs(request).submit_delete(
+                env,
+                name,
+                triggered_by=_current_user(request),
+                expected=revision or UNCHECKED,
+            )
         except OrchestratorError as exc:
             raise _map_error(exc) from exc
 
@@ -2780,6 +2887,7 @@ def _register_routes(app: FastAPI) -> None:
 
     # -- automation API (token-authenticated; see api_v1.py) ---------------------
     app.include_router(build_upload_router(API_PREFIX, _map_error))
+    app.include_router(build_setup_router(_map_error))  # before the 404 of the next one
     app.include_router(build_router(_map_error))
 
     # -- static UI (mounted last so /api and /health win) -----------------------

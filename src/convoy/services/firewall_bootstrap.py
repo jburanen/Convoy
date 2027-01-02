@@ -60,7 +60,7 @@ from ..credentials import CredentialKind
 from ..errors import CredentialError, InventoryError, TransportError
 from ..inventory import Host, Role
 from ..jobs import JobContext, JobRunner, JobTimedOut
-from ..store import JobRecord, Store
+from ..store import JobRecord, RequestKey, Store
 from ..transport.mgmt_api import ManagementAPIClient
 from .common import EnvironmentRegistry, api_auth
 from .provisioning import (
@@ -265,7 +265,12 @@ class FirewallBootstrapService:
         return render_spark_admin_commands(username, password)
 
     def submit_bootstrap(
-        self, environment: str, name: str, *, triggered_by: str | None = None
+        self,
+        environment: str,
+        name: str,
+        *,
+        triggered_by: str | None = None,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         connector = self._registry.get(environment)
         host = connector.firewall_host(name)  # validates existence/role before queuing
@@ -282,6 +287,7 @@ class FirewallBootstrapService:
             # The firewall it adds a user on, plus a share of the primary's
             # Management API, which runs the script there.
             locks=plan_locks(JOB_BOOTSTRAP_CREDENTIALS, environment, HostFacts(name=name)),
+            request=request,
         )
 
     # -- job handler --------------------------------------------------------------

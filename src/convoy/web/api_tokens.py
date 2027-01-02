@@ -2,8 +2,9 @@
 
 A token is for another system rather than a person, so it is separate from web
 sessions in both directions: a session cookie is not accepted on ``/api/v1``,
-and a token is not accepted anywhere else. That keeps environments,
-credentials and the tokens themselves out of its reach whatever its scope.
+and a token is not accepted anywhere else. That keeps the tokens themselves out
+of its reach whatever its scope, and environments and credentials unless it was
+made with the scope ``manage``. A token never gets another scope: it takes a new one.
 """
 
 from __future__ import annotations
@@ -31,8 +32,11 @@ class TokenScope(StrEnum):
     READ = "read"  # hosts, packages, jobs and their logs
     DEPLOY = "deploy"  # also everything that changes a host or a package
 
+    MANAGE = "manage"  # also the setup: environments, hosts and credentials (api_setup.py)
+
     def allows(self, wanted: TokenScope) -> bool:
-        return self is TokenScope.DEPLOY or wanted is TokenScope.READ
+        order = list(TokenScope)  # each has what those before it have
+        return order.index(self) >= order.index(wanted)
 
 
 class ApiTokenManager:

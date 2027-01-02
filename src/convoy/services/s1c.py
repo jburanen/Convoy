@@ -43,7 +43,8 @@ from ..credentials import CredentialStore
 from ..errors import CredentialError, InventoryError, OrchestratorError
 from ..inventory import Host, Role
 from ..reporting import get_logger
-from ..store import JobRecord, JobStatus, Store, utcnow
+from ..revisions import UNCHECKED, Expected, check_revision, host_revision
+from ..store import JobRecord, JobStatus, RequestKey, Store, utcnow
 from ..transport.mgmt_api import ManagementAPIClient
 from .common import EnvironmentRegistry
 from .environments import EnvironmentManager
@@ -179,6 +180,8 @@ class Smart1CloudService:
         tenant_uuid: str,
         api_key: str,
         triggered_by: str | None = None,
+        expected: Expected = UNCHECKED,
+        request: RequestKey | None = None,
     ) -> JobRecord:
         """Verify the three facts against the tenant, then store them.
 
@@ -204,6 +207,7 @@ class Smart1CloudService:
             raise CredentialError("enter the tenant's Management API key")
 
         host = self._build_host(maas_prefix, tenant_uuid)
+        self._check(environment, expected)
         job = self._start(
             JOB_CONNECT_S1C,
             target=host.address,
@@ -212,10 +216,13 @@ class Smart1CloudService:
             # to the encrypted row. Params are persisted as plain JSON.
             params={"maas_host": host.address, "tenant_uuid": host.mgmt_api_context},
             triggered_by=triggered_by,
+            request=request,
         )
         try:
             self._verify(host, api_key, job)
-            self._persist(environment, host, api_key, job)
+            with self._store.setup_lock:
+                self._check(environment, expected)  # the login took a while
+                self._persist(environment, host, api_key, job)
             self._succeed(
                 job,
                 f"connected to Smart-1 Cloud tenant at {host.address} — stored as management "
@@ -226,6 +233,10 @@ class Smart1CloudService:
         return self._store.get_job(job.id)
 
     # -- internals --------------------------------------------------------------
+
+    def _check(self, environment: str, expected: Expected) -> None:
+        current = host_revision(self._store.get_env_host(environment, S1C_SERVER_NAME))
+        check_revision("the Smart-1 Cloud connection", current, expected)
 
     def _build_host(self, maas_prefix: str, tenant_uuid: str) -> Host:
         """Validate the operator's two identifiers through the Host model, which
@@ -284,6 +295,7 @@ class Smart1CloudService:
         environment: str,
         params: dict[str, object],
         triggered_by: str | None,
+        request: RequestKey | None,
     ) -> JobRecord:
         job = JobRecord(
             kind=kind,
@@ -294,7 +306,7 @@ class Smart1CloudService:
             status=JobStatus.RUNNING,
             started_at=utcnow(),
         )
-        self._store.insert_job(job)
+        self._store.insert_job(job, request)
         return job
 
     def _succeed(self, job: JobRecord, message: str) -> None:

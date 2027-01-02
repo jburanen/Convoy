@@ -25,6 +25,7 @@ from ..credentials import CredentialStore
 from ..errors import InventoryError
 from ..inventory import MANAGEMENT_PLANE_ROLES, Host, Inventory, Role, Site
 from ..reporting import get_logger
+from ..revisions import UNCHECKED, Expected, check_revision, environment_revision, setup_change
 from ..store import EnvHostRow, FirewallRow, Store
 from .common import ClientFactory, EnvironmentRegistry, HostConnector
 from .flight_ops import normalize_checks
@@ -141,6 +142,7 @@ class EnvironmentManager:
 
     # -- environment CRUD --------------------------------------------------------
 
+    @setup_change
     def create_environment(self, name: str, *, is_mds: bool = False) -> str:
         """Create an environment; returns the normalized (stripped) name."""
         name = name.strip()
@@ -156,6 +158,7 @@ class EnvironmentManager:
         self.rebuild()
         return name
 
+    @setup_change
     def set_environment_kind(self, name: str, is_mds: bool) -> None:
         """Declare an environment SMS or Multi-Domain (MDS) — decides which
         command variants (discovery, and future MDS-vs-SMS-specific tasks) apply
@@ -164,6 +167,7 @@ class EnvironmentManager:
             raise InventoryError(f"unknown environment: {name!r}")
         self.rebuild()
 
+    @setup_change
     def set_environment_access(self, name: str, api_only: bool) -> None:
         """Declare an environment SSH-reachable or API-only — decides whether
         HostConnector allows SSH to its management-plane hosts at all (see
@@ -172,7 +176,10 @@ class EnvironmentManager:
             raise InventoryError(f"unknown environment: {name!r}")
         self.rebuild()
 
-    def set_environment_type(self, name: str, *, is_mds: bool, api_only: bool) -> None:
+    @setup_change
+    def set_environment_type(
+        self, name: str, *, is_mds: bool, api_only: bool, expected: Expected = UNCHECKED
+    ) -> None:
         """Set both kind and access mode together.
 
         The UI presents these as ONE choice — SmartCenter (SMS), Multi-Domain
@@ -182,18 +189,24 @@ class EnvironmentManager:
         setters remain for the two existing endpoints; this rebuilds once, at
         the end, rather than once per flag.
         """
+        self._check(name, expected)
         if not self._store.set_environment_kind(name, is_mds):
             raise InventoryError(f"unknown environment: {name!r}")
         if not self._store.set_environment_access(name, api_only):
             raise InventoryError(f"unknown environment: {name!r}")
         self.rebuild()
 
-    def set_skip_verify_default(self, name: str, skip: bool) -> None:
+    @setup_change
+    def set_skip_verify_default(
+        self, name: str, skip: bool, *, expected: Expected = UNCHECKED
+    ) -> None:
         """Set the Management tab's default for the per-install "skip verify"
         checkbox — purely a UI default, doesn't change what any command does."""
+        self._check(name, expected)
         if not self._store.set_environment_skip_verify_default(name, skip):
             raise InventoryError(f"unknown environment: {name!r}")
 
+    @setup_change
     def set_flight_checks_default(self, name: str, checks: Iterable[str]) -> list[str]:
         """Set which pre-/post-flight checks the install dialog pre-selects —
         purely a UI default. Returns the list as saved."""
@@ -202,13 +215,17 @@ class EnvironmentManager:
             raise InventoryError(f"unknown environment: {name!r}")
         return saved
 
-    def set_credential_storage(self, name: str, enabled: bool) -> int:
+    @setup_change
+    def set_credential_storage(
+        self, name: str, enabled: bool, *, expected: Expected = UNCHECKED
+    ) -> int:
         """Enable or disable credential storage for an environment.
 
         Disabling **purges** any stored credential sets for it — the operator opted
         out of keeping secrets on disk, so we don't leave them lying around (and
         they would be unused anyway). Servers are auto-unassigned via the FK.
         Returns the number of credential sets purged."""
+        self._check(name, expected)
         if not self._store.set_environment_credential_storage(name, enabled):
             raise InventoryError(f"unknown environment: {name!r}")
         purged = 0
@@ -221,13 +238,15 @@ class EnvironmentManager:
         self.rebuild()
         return purged
 
-    def rename_environment(self, old: str, new: str) -> str:
+    @setup_change
+    def rename_environment(self, old: str, new: str, *, expected: Expected = UNCHECKED) -> str:
         """Rename an environment; its servers, credentials, and job history move
         with it atomically. Returns the normalized new name.
 
         A job already RUNNING against the old name keeps its in-memory name and
         will fail its next registry lookup — acceptable: renames are an
         operator action taken outside patching windows."""
+        self._check(old, expected)
         new = new.strip()
         if not _ENV_NAME_RE.fullmatch(new):
             raise InventoryError(
@@ -245,6 +264,7 @@ class EnvironmentManager:
         self.rebuild()
         return new
 
+    @setup_change
     def reorder_environments(self, names: list[str]) -> None:
         """Set the order environments are listed in (Manage Environments and
         the env picker). ``names`` must name every environment exactly once."""
@@ -254,7 +274,9 @@ class EnvironmentManager:
             )
         self.rebuild()  # the registry, and so GET /api/environments, follows it
 
-    def delete_environment(self, name: str) -> None:
+    @setup_change
+    def delete_environment(self, name: str, *, expected: Expected = UNCHECKED) -> None:
+        self._check(name, expected)
         if not self._store.delete_environment(name):
             raise InventoryError(f"unknown environment: {name!r}")
         # Purge credential sets too: a same-named environment created later must NOT
@@ -268,6 +290,7 @@ class EnvironmentManager:
 
     # -- credential-set assignment ----------------------------------------------
 
+    @setup_change
     def assign_credential(self, environment: str, host_name: str, set_name: str | None) -> None:
         """Assign a credential set (by name) to a management server, or clear the
         assignment with ``None``. Rebuilds the registry so resolution sees it."""
@@ -290,6 +313,7 @@ class EnvironmentManager:
         self._require_env(environment)
         return self._store.list_env_hosts(environment)
 
+    @setup_change
     def add_server(
         self,
         environment: str,
@@ -340,6 +364,7 @@ class EnvironmentManager:
                 self._store.assign_credential_set(environment, host.name, default.id)
         self.rebuild()
 
+    @setup_change
     def remove_server(self, environment: str, name: str) -> None:
         self._require_env(environment)
         if not self._store.delete_env_host(environment, name):
@@ -347,6 +372,11 @@ class EnvironmentManager:
         self.rebuild()
 
     # -- helpers -----------------------------------------------------------------
+
+    def _check(self, name: str, expected: Expected) -> None:
+        self._require_env(name)
+        row = self._store.get_environment(name)
+        check_revision(f"environment {name!r}", environment_revision(self._store, row), expected)
 
     def _require_env(self, environment: str) -> None:
         if not self._store.environment_exists(environment):

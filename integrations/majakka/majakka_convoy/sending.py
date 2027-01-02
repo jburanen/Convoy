@@ -4,6 +4,8 @@ Each such request has an id, which is saved before it is sent. If the answer is 
 request goes out again with the same id, and Convoy answers with the job that is already there. The
 id is kept until the job is done. So also after a restart of Majakka, asking for the same thing
 leads to the job that Convoy has, and not to another one.
+
+Secrets that belong to a request are not saved with it. They are only in memory, while it is sent.
 """
 
 from __future__ import annotations
@@ -61,9 +63,11 @@ class Requests:
         key: str = "",
         quick: bool = False,
         allowed: Callable[[], bool] = lambda: True,
+        secret: dict[str, str] | None = None,
     ) -> Sent[T]:
         """``about``: what makes it the same request, next to the path. ``allowed`` is asked before
         it goes out again, as it may be what starts the job. ``quick``: a user waits for it.
+        ``secret``: more of the body, which is never saved.
         Raises ApiError, or CertificateError if nothing was sent."""
         key = key or _key(api.url, path, about)
         async with self._lock:
@@ -83,7 +87,10 @@ class Requests:
         while True:
             try:
                 answer = await api.start(
-                    path, type_, saved["body"] | {"request_id": saved["id"]}, 8 if quick else 30
+                    path,
+                    type_,
+                    saved["body"] | (secret or {}) | {"request_id": saved["id"]},
+                    8 if quick else 30,
                 )
                 break
             except CertificateError:  # before this one was sent

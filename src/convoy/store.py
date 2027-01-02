@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -749,6 +750,10 @@ class Store:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Held for a whole change of the setup (environments, their hosts and
+        # credential sets), which takes several writes. Only the web process
+        # makes those, so a lock in memory will do. See revisions.py.
+        self.setup_lock = threading.RLock()
         self._migrate()
 
     @contextmanager
@@ -1022,7 +1027,7 @@ class Store:
         return cur.rowcount > 0
 
     def rename_environment(self, old: str, new: str) -> bool:
-        """Rename an environment, moving its servers, credential sets, and job
+        """Rename an environment, moving its servers, firewalls, credential sets, and job
         history along in ONE transaction (the FK is ON DELETE CASCADE only, so
         this is insert-new / move-children / delete-old rather than a PK
         update). Server→set assignments survive because set ids are unchanged.
@@ -1054,6 +1059,7 @@ class Store:
                 ),
             )
             conn.execute("UPDATE env_hosts SET environment = ? WHERE environment = ?", (new, old))
+            conn.execute("UPDATE firewalls SET environment = ? WHERE environment = ?", (new, old))
             conn.execute(
                 "UPDATE credential_sets SET environment = ? WHERE environment = ?", (new, old)
             )

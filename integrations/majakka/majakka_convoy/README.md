@@ -10,7 +10,7 @@ started what, such as "alice via majakka".
 
 ## Needs
 
-- Convoy 1.9.0 or later, with sign-in on.
+- Convoy 1.9.0 or later, with sign-in on. To set up Convoy from Majakka, 1.10.0.
 - Majakka with plugin API 9.18 or later.
 - Hosts that are set up in Convoy with a stored login. Hosts in an environment
   that doesn't store credentials are listed, but can't be deployed to.
@@ -18,7 +18,8 @@ started what, such as "alice via majakka".
 ## Set up
 
 1. In Convoy, click **API tokens** and create a token. **Read** only shows
-   things. **Deploy** can change things too.
+   things. **Deploy** can patch too. **Manage** can also
+   [set up Convoy](#setting-up-convoy).
 2. In Majakka, open **Plugins**, **Import**, and give the link to this folder:
    `https://github.com/jburanen/convoy/tree/main/integrations/majakka/majakka_convoy`
 3. In the plugin's settings, enter Convoy's address and the token. If Convoy has
@@ -87,6 +88,32 @@ file with the name of a package that has other content.
 **The deployments** are Convoy's own jobs, live, whoever started them. Click one
 for its log. A running job can be cancelled from its row.
 
+## Setting up Convoy
+
+With a token that has the scope **Manage**, an administrator of Majakka can make a
+new, empty Convoy ready for patching. Click **Setup** in the summary, and add an
+environment. Then, on its page:
+
+1. **Make an account on a server**, if the primary management server has none for
+   Convoy yet. That takes an existing login, which isn't kept.
+2. **Add credential set**, with that account and the expert password.
+3. **Connect the primary server.** Convoy makes an API key there and stores it.
+4. **Discover servers and firewalls**, and choose which ones to add.
+
+For Smart-1 Cloud, **Connect Smart-1 Cloud** takes the place of steps 1 and 3.
+After that, add the hosts to Majakka too, as described above.
+
+Click a host or credential set to change it. That is also where you accept the SSH
+key of a host that was rebuilt. If someone changed the same thing in the meantime,
+nothing is saved: reload the page and look again.
+
+- **Only administrators** see names, addresses and accounts here, and can change
+  anything. Others who can see the plugin and open these pages only see their headings.
+- **Passwords and keys go straight to Convoy.** Majakka doesn't store or log them,
+  and Convoy never sends them back: a field only says whether one is set.
+- Anyone who has the token can change what Convoy connects to. If you only needed
+  it for the setup, replace it with a **Deploy** token.
+
 ## If something breaks off
 
 - **Cancelling or timing out in Majakka does not stop Convoy.** The job there
@@ -103,8 +130,12 @@ for its log. A running job can be cancelled from its row.
 
 ## What still needs Convoy's own UI
 
-- Adding environments and hosts, and their logins.
-- Deploying to hosts in an environment that doesn't store credentials.
+- Deploying to hosts in an environment that doesn't store credentials. Convoy asks
+  for them each time, and the inputs of a job in Majakka can't hold secrets. You can
+  manage such an environment here, except for connecting its primary server or Smart-1
+  Cloud.
+- The account on a Spark firewall, which is made with commands that you run there.
+- What an environment suggests for an install, such as its flight checks.
 - Everything with CDT.
 - Comparing the results of pre- and post-flight checks, if an install asks for a
   review.

@@ -273,6 +273,7 @@ def test_update_check_survives_an_unreachable_github(client: TestClient) -> None
 
 def test_environments_endpoint(client: TestClient) -> None:
     envs = client.get("/api/environments").json()
+    assert all(e.pop("revision") for e in envs)
     assert envs == [
         {
             "name": "default",
@@ -638,7 +639,8 @@ def test_firewall_cluster_recheck_never_falls_back_to_ssh(
     )
     resp = client.post("/api/env/default/firewalls/fw-x/cluster-recheck")
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"cluster_name": None, "resolved": False}
+    said = resp.json()
+    assert (said["cluster_name"], said["resolved"]) == (None, False)
 
     firewalls = {f["name"]: f for f in client.get("/api/env/default/firewalls").json()}
     assert firewalls["fw-x"]["cluster_name"] is None
@@ -652,12 +654,13 @@ def test_firewall_cluster_recheck_preserves_manual_name_when_api_cannot_resolve(
         "/api/env/default/firewalls/fw-x/cluster-name", json={"cluster_name": "prod-cluster"}
     )
     assert set_resp.status_code == 200, set_resp.text
-    assert set_resp.json() == {"cluster_name": "prod-cluster"}
+    assert set_resp.json()["cluster_name"] == "prod-cluster"
 
     # No primary management server configured — the API can't resolve anything,
     # but the manually-entered name must not be wiped out.
     resp = client.post("/api/env/default/firewalls/fw-x/cluster-recheck")
-    assert resp.json() == {"cluster_name": "prod-cluster", "resolved": False}
+    said = resp.json()
+    assert (said["cluster_name"], said["resolved"]) == ("prod-cluster", False)
     firewalls = {f["name"]: f for f in client.get("/api/env/default/firewalls").json()}
     assert firewalls["fw-x"]["cluster_name"] == "prod-cluster"
 
@@ -666,7 +669,7 @@ def test_firewall_set_cluster_name_manually_can_clear_it(client: TestClient) -> 
     _add_firewall(client, name="fw-x", address="192.0.2.70", role="firewall")
     client.post("/api/env/default/firewalls/fw-x/cluster-name", json={"cluster_name": "manual-1"})
     resp = client.post("/api/env/default/firewalls/fw-x/cluster-name", json={"cluster_name": None})
-    assert resp.json() == {"cluster_name": None}
+    assert resp.json()["cluster_name"] is None
     firewalls = {f["name"]: f for f in client.get("/api/env/default/firewalls").json()}
     assert firewalls["fw-x"]["cluster_name"] is None
 
@@ -716,13 +719,13 @@ def test_firewall_set_mds_domain_manually(client: TestClient) -> None:
         "/api/env/default/firewalls/fw-x/mds-domain", json={"mds_domain": "CustomerB"}
     )
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"mds_domain": "CustomerB"}
+    assert resp.json()["mds_domain"] == "CustomerB"
     firewalls = {f["name"]: f for f in client.get("/api/env/default/firewalls").json()}
     assert firewalls["fw-x"]["mds_domain"] == "CustomerB"
 
     # Clearing it, and unknown firewall 404s (mirrors cluster-name).
     resp = client.post("/api/env/default/firewalls/fw-x/mds-domain", json={"mds_domain": None})
-    assert resp.json() == {"mds_domain": None}
+    assert resp.json()["mds_domain"] is None
     resp = client.post("/api/env/default/firewalls/ghost/mds-domain", json={"mds_domain": "x"})
     assert resp.status_code == 404, resp.text
 
@@ -743,7 +746,8 @@ def test_firewall_cluster_recheck_uses_the_firewalls_stored_mds_domain(
     # itself (that's covered at the service layer, see test_discovery.py).
     resp = client.post("/api/env/default/firewalls/fw-x/cluster-recheck")
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"cluster_name": None, "resolved": False}
+    said = resp.json()
+    assert (said["cluster_name"], said["resolved"]) == (None, False)
 
 
 def test_delete_environment_and_its_servers(client: TestClient) -> None:
@@ -900,6 +904,7 @@ def test_servers_list_exposes_cached_state_after_a_refresh(client: TestClient) -
 def test_credential_sets_roundtrip_never_echoes_secret(client: TestClient) -> None:
     _put_set(client, expert_password="rootpw")
     listing = client.get("/api/env/default/credentials").json()
+    assert all(c.pop("revision") for c in listing)
     assert listing == [
         {
             "name": "primary",

@@ -133,6 +133,8 @@ def test_every_route_needs_a_token_and_changes_need_deploy(client: TestClient) -
     upload = ("PUT", "/api/v1/uploads/{filename}")  # takes a ticket: test_uploads.py
     assert upload in routes
     routes.remove(upload)
+    # These need another scope, also to read: test_api_setup.py.
+    routes = [r for r in routes if not r[1].startswith("/api/v1/setup/")]
     assert {path.rpartition("/")[2] for method, path in routes if method == "POST"} == {
         "refresh",
         "import",

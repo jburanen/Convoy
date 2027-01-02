@@ -3,6 +3,7 @@
 Convoy does the work and decides what is safe: which jobs may run together, and whether an install
 may start. This plugin asks its API (api.py), shows what it says (pages.py), and waits for its jobs,
 so that a workflow only goes on once the host is done. It never connects to a Check Point host.
+Administrators can also set up Convoy itself here: see setup.py.
 What starts a job goes through sending.py, so that it never starts twice.
 
 It is a patch provider for the hosts in Majakka that Convoy has too (matching.py). Majakka can
@@ -59,7 +60,7 @@ from majakka.core.plugins import (
 )
 from pydantic import ValidationError
 
-from . import pages
+from . import pages, setup
 from .api import (
     Api,
     ApiError,
@@ -97,6 +98,113 @@ def _package(help: str, *, required: bool) -> InputField:
     )
 
 
+# For administrators, in setup.py.
+SETUP_ACTIONS = (
+    (
+        "open",
+        "Open an environment of Convoy",
+        "Go to the setup of an environment.",
+    ),
+    (
+        "said",
+        "Show what Convoy said",
+        "The warnings of Convoy about the last look at a server.",
+    ),
+    (
+        "api_access",
+        "Check the Management API",
+        "Let Convoy look whether it can reach the Management API of the primary server.",
+    ),
+    (
+        "repair_api",
+        "Open the Management API",
+        "Let others than the server itself use its Management API. Restarts that API.",
+    ),
+    (
+        "save_environment",
+        "Save an environment of Convoy",
+        "Add an environment, or change its name, type or whether it stores credentials.",
+    ),
+    (
+        "delete_environment",
+        "Delete an environment of Convoy",
+        "With its hosts and credential sets.",
+    ),
+    (
+        "save_host",
+        "Save a host in Convoy",
+        "Add a management server or firewall to Convoy, or change one.",
+    ),
+    (
+        "delete_host",
+        "Remove a host from Convoy",
+        "Nothing happens to the host itself.",
+    ),
+    (
+        "host_key",
+        "Accept a new host key",
+        "Let Convoy accept the SSH key that a rebuilt host has.",
+    ),
+    (
+        "bootstrap_firewall",
+        "Make an account on a firewall",
+        "Let Convoy make the account of its credential set, through the Management API.",
+    ),
+    (
+        "save_credentials",
+        "Save a credential set in Convoy",
+        "Send credentials straight to Convoy, which encrypts them.",
+    ),
+    (
+        "default_credentials",
+        "Choose the credentials of new hosts",
+        "Which credential set new hosts get.",
+    ),
+    (
+        "delete_credentials",
+        "Delete a credential set from Convoy",
+        "What used it cannot be deployed to until it has another.",
+    ),
+    (
+        "bootstrap",
+        "Make an account on a management server",
+        "Let Convoy make the account that it will use.",
+    ),
+    (
+        "connect_primary",
+        "Connect a primary server",
+        "Let Convoy make an API key on the primary management server.",
+    ),
+    (
+        "connect_cloud",
+        "Connect Smart-1 Cloud",
+        "Let Convoy log in to a tenant, and store its API key.",
+    ),
+    (
+        "discover",
+        "Discover hosts",
+        "Let Convoy ask the primary server for other servers, or for firewalls.",
+    ),
+    (
+        "add_found",
+        "Add the hosts that were found",
+        "Add those that were chosen to Convoy.",
+    ),
+)
+
+
+SETUP_DRAWERS = {
+    "environment": ["save_environment", "delete_environment"],
+    "host": ["save_host", "delete_host", "host_key", "bootstrap_firewall"],
+    "credentials": ["save_credentials", "default_credentials", "delete_credentials"],
+    "bootstrap": ["bootstrap"],
+    "primary": ["connect_primary"],
+    "smart1cloud": ["connect_cloud"],
+    "discover": ["discover"],
+    "found": ["add_found"],
+}
+
+
 class ConvoyPlugin(Plugin):
     manifest = PluginManifest(
         id="convoy",
@@ -108,7 +216,7 @@ class ConvoyPlugin(Plugin):
         '<g transform="translate(6.75 6.75) scale(.4375)" stroke-width="3.4">'
         '<path d="M23 4v6h-6M1 20v-6h6"/>'
         '<path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></g>',
-        version="0.3.0",
+        version="0.4.0",
         description="Upload, import, install and uninstall hotfixes and upgrades on Check Point "
         "management servers and firewalls, through Convoy.",
         author="Convoy contributors",
@@ -154,7 +262,8 @@ class ConvoyPlugin(Plugin):
                 type=FieldType.SECRET,
                 max_length=200,
                 help="Made in Convoy with the button API tokens. With the scope Read, this plugin "
-                "only shows things. With Deploy, it can change things too.",
+                "only shows things. With Deploy, it can patch too. With Manage, administrators of "
+                "Majakka can also set up Convoy here, with its hosts and credentials.",
             ),
             InputField(
                 name="browser",
@@ -342,16 +451,26 @@ class ConvoyPlugin(Plugin):
                 name="Cancel a job of Convoy",
                 description="Ask Convoy to stop a job at its next safe point.",
             ),
+            *(
+                ActionSpec(short_name=name, name=title, description=description)
+                for name, title, description in SETUP_ACTIONS
+            ),
         ],
         drawers=[
             DrawerSpec(id="import", title="Import on", actions=["import", "import_cloud"]),
             DrawerSpec(id="install", title="Install on", actions=["apply"]),
             DrawerSpec(id="uninstall", title="Uninstall from", actions=["uninstall"]),
             DrawerSpec(id="agent", title="Update the Deployment Agent on", actions=["agent"]),
+            *(
+                DrawerSpec(id=name, title=title, actions=SETUP_DRAWERS[name], admin_only=True)
+                for name, title in setup.DRAWERS.items()
+            ),
         ],
         pages=[
             PageSpec(id="packages", title="Packages in Convoy"),
             PageSpec(id="job", title="Deployment"),
+            PageSpec(id="setup", title="Setup of Convoy"),
+            PageSpec(id="environment", title="Environment", about="name"),
         ],
         panels=[
             PanelSpec(
@@ -426,6 +545,41 @@ class ConvoyPlugin(Plugin):
                 kind="text",
                 page="job",
             ),
+            PanelSpec(
+                id="environments",
+                title="Environments",
+                description="The environments of Convoy, for administrators.",
+                min_width=360,
+                width=12,
+                height=3,
+                fit="height",
+                actions=["open"],
+                admin_only=True,
+                page="setup",
+            ),
+            PanelSpec(
+                id="connect",
+                title="Connect",
+                description="What it takes until Convoy can patch the hosts.",
+                min_width=360,
+                width=12,
+                height=3,
+                fit="height",
+                actions=["said", "api_access", "repair_api"],
+                admin_only=True,
+                page="environment",
+            ),
+            PanelSpec(
+                id="setup",
+                title="Hosts and credentials",
+                description="The servers, firewalls and credential sets, for administrators.",
+                min_width=360,
+                width=12,
+                height=7,
+                fit="window",
+                admin_only=True,
+                page="environment",
+            ),
         ],
     )
 
@@ -435,6 +589,7 @@ class ConvoyPlugin(Plugin):
         self._error = ""  # why the last read failed
         self._reading = asyncio.Lock()
         self._requests = Requests(ctx.store)
+        self._setup = setup.SetupPages(self, self._requests)
 
     # ------------------------------------------------------------------ lifecycle
     async def setup(self) -> None:
@@ -444,6 +599,9 @@ class ConvoyPlugin(Plugin):
             except ValidationError:  # from another version of the plugin
                 await self.ctx.cache.delete(_KEY)
         await self._requests.clean_up()
+
+    async def teardown(self) -> None:
+        self._setup.stop()
 
     def _setting(self, name: str) -> str:
         return str(self.ctx.settings().get(name) or "").strip()
@@ -482,15 +640,20 @@ class ConvoyPlugin(Plugin):
         return [Suggestion(value=n, label=label) for n, label in names.items()]
 
     # ------------------------------------------------------------------ asking
-    def _user(self) -> str | None:
+    def user(self) -> str | None:
         return user_name(self.ctx.current_user())
+
+    async def manages(self) -> bool:
+        """Raises ApiError. Asks again after a no: the token may be a new one."""
+        state = self._state()
+        return bool(state and state.status.manages) or (await self._read_recent()).status.manages
 
     def _deploys(self) -> bool:
         state = self._state()
         return state is not None and state.status.deploys
 
     @asynccontextmanager
-    async def _api(self) -> AsyncIterator[Api]:
+    async def api(self) -> AsyncIterator[Api]:
         """Raises ApiError, also where the transport raises a ConnectionError."""
         token = self.ctx.secret("token")
         if token is None or not self._setting("url"):
@@ -508,7 +671,7 @@ class ConvoyPlugin(Plugin):
     async def _read(self) -> State:
         url = self._setting("url")
         try:
-            async with self._api() as api:
+            async with self.api() as api:
                 status, hosts, packages = await asyncio.gather(
                     api.status(), api.hosts(), api.packages()
                 )
@@ -543,7 +706,7 @@ class ConvoyPlugin(Plugin):
         with suppress(ApiError, ConnectionError, ValueError):
             await self._read()
 
-    async def _read_soon(self) -> None:
+    async def read_soon(self) -> None:
         """The same while a user waits."""
         with suppress(TimeoutError):
             async with asyncio.timeout(5):
@@ -597,7 +760,7 @@ class ConvoyPlugin(Plugin):
                 f"{host_path(at)}/{verb}",
                 type_,
                 body,
-                user=self._user(),
+                user=self.user(),
                 about=package,
                 allowed=lambda: host is None or self.ctx.may_reboot(host),
             )
@@ -711,13 +874,13 @@ class ConvoyPlugin(Plugin):
                 if not package:
                     raise ApiError("Choose a package.")
                 verb = "import" if action == "import" else "import-cloud"
-                async with self._api() as api:
+                async with self.api() as api:
                     at = await self._find(api, host)
                     done = f"{package} is ready on {at.key}."
                     return (await self._run(api, at, verb, {"package": package}, done))[0]
             if action == "agent":
                 verb = "agent-upgrade" if package else "agent-cloud-update"
-                async with self._api() as api:
+                async with self.api() as api:
                     at = await self._find(api, host)
                     done = f"The Deployment Agent on {at.key} is updated."
                     body = {"package": package} if package else {}
@@ -750,8 +913,8 @@ class ConvoyPlugin(Plugin):
         raise ValueError(f"Unknown action: {action}")
 
     async def _check(self, host: Host) -> ConvoyHost:
-        async with self._api() as api:
-            at = await api.refresh(await self._find(api, host), self._user())
+        async with self.api() as api:
+            at = await api.refresh(await self._find(api, host), self.user())
         await self._read_again()
         return at
 
@@ -769,7 +932,7 @@ class ConvoyPlugin(Plugin):
         """Also returns the package. Without one, nobody chose it, so nothing is installed, also if
         only one is ready: that could be a major upgrade. Raises ApiError."""
         verb, done = ("uninstall", "uninstalled") if uninstall else ("install", "installed")
-        async with self._api() as api:
+        async with self.api() as api:
             at = await self._find(api, host)
             if not package:
                 return _nothing_chosen(at, dry_run), ""
@@ -780,7 +943,7 @@ class ConvoyPlugin(Plugin):
             if not uninstall:
                 body |= {"verify_first": verify_first, "flight_checks": list(checks)}
             if dry_run:
-                found = await api.simulate(at, verb, body, self._user())
+                found = await api.simulate(at, verb, body, self.user())
                 return _simulated(at, package, found, done), package
             if not allow_reboot:
                 raise ApiError(
@@ -836,12 +999,14 @@ class ConvoyPlugin(Plugin):
     async def panel_view(self, panel_id: str, view: dict[str, str]) -> PanelContent:
         if panel_id == "job" and self._ready():
             return await self._live(lambda api: self._job_panel(api, view.get("id", "")))
+        if panel_id in setup.PANELS and self._ready():
+            return await self._live(lambda api: self._setup.panel(api, panel_id, view))
         return await self.panel(panel_id)
 
     async def _live(self, show: Callable[[Api], Awaitable[PanelContent]]) -> PanelContent:
         """Asks Convoy, for what changes all the time. That reads its database, and no host."""
         try:
-            async with asyncio.timeout(8), self._api() as api:
+            async with asyncio.timeout(8), self.api() as api:
                 return await show(api)
         except (ApiError, ConnectionError, TimeoutError, ValueError) as exc:
             text = str(exc) or "Convoy did not answer in time."
@@ -875,6 +1040,8 @@ class ConvoyPlugin(Plugin):
         self, panel_id: str, action: str, params: dict[str, str]
     ) -> ActionResult:
         try:
+            if panel_id in setup.PANELS:
+                return await self._setup.panel_action(action, params)
             if action == "list":
                 # Without a job, as those need a host in Majakka: there may be none yet.
                 state = await self._read()
@@ -884,8 +1051,8 @@ class ConvoyPlugin(Plugin):
                 job = await self.ctx.start_job("check", [mine])
                 return ActionResult(message=f"Checking {host.name}…", job_id=job)
             if action == "cancel":
-                async with self._api() as api:
-                    await api.cancel(params.get("job", ""), self._user())
+                async with self.api() as api:
+                    await api.cancel(params.get("job", ""), self.user())
                 return ActionResult(message="Convoy stops the job at its next safe point.")
             if action in ("keep", "delete"):
                 return await self._change_package(action, params)
@@ -901,10 +1068,10 @@ class ConvoyPlugin(Plugin):
             raise ValueError("Choose a package.")
         body = {"keep": keep} if action == "keep" else {}
         path = f"{package_path(name)}/{action}"
-        async with self._api() as api:
+        async with self.api() as api:
             for _ in range(2):
                 sent = await self._requests.send(
-                    api, path, Job, body, user=self._user(), about=str(body), quick=True
+                    api, path, Job, body, user=self.user(), about=str(body), quick=True
                 )
                 await self._requests.forget(sent.key)  # these jobs are done at once
                 if not sent.earlier:
@@ -914,7 +1081,7 @@ class ConvoyPlugin(Plugin):
         job = sent.answer
         if job.status != "succeeded":
             return ActionResult(ok=False, message=f"{pages.job_name(job)}: {job.error or 'failed'}")
-        await self._read_soon()
+        await self.read_soon()
         if action == "delete":
             return ActionResult(message=f"Deleted {name} from Convoy.")
         kept = "keeps" if keep else "deletes"
@@ -930,7 +1097,7 @@ class ConvoyPlugin(Plugin):
             "/uploads",
             Ticket,
             {"filename": upload.name, "size": upload.size},
-            user=self._user(),
+            user=self.user(),
             about=upload.name,
             key=UPLOAD + upload.id,
             quick=True,
@@ -943,7 +1110,7 @@ class ConvoyPlugin(Plugin):
         if not (browser := self._setting("browser")):
             raise ValueError(pages.NO_BROWSER)
         try:
-            async with self._api() as api:
+            async with self.api() as api:
                 made = await self._upload(api, upload)
             prefix = parse_url(self._setting("url")).prefix
         except ApiError as exc:
@@ -957,7 +1124,7 @@ class ConvoyPlugin(Plugin):
         """Convoy takes the file first, and only then looks whether it can store it, so its answer
         to the browser does not say that it did."""
         try:
-            async with self._api() as api:
+            async with self.api() as api:
                 job = (await self._upload(api, upload)).job
         except (ApiError, ConnectionError, ValueError) as exc:
             message = f"Whether Convoy stored {upload.name} is not known. {exc}"
@@ -968,14 +1135,14 @@ class ConvoyPlugin(Plugin):
         if job.status != "succeeded":
             why = job.error or job.status.replace("_", " ")
             return ActionResult(ok=False, message=f"Convoy did not store {upload.name}: {why}")
-        await self._read_soon()
+        await self.read_soon()
         return ActionResult(message=f"Uploaded {upload.name} to Convoy.")
 
     async def upload_failed(self, upload: DirectUpload, problem: UploadProblem) -> None:
         """Convoy removes what it has of the file. But if only its answer was lost, it has it."""
         if problem in (UploadProblem.REFUSED, UploadProblem.UNREACHABLE):
             with suppress(ApiError, ConnectionError, ValueError):
-                async with self._api() as api:
+                async with self.api() as api:
                     job = (await self._upload(api, upload)).job
                 if job and job.status == "succeeded":
                     self.ctx.toast(
@@ -996,6 +1163,12 @@ class ConvoyPlugin(Plugin):
 
     # ------------------------------------------------------------------ drawers
     async def drawer_view(self, drawer_id: str, view: dict[str, str]) -> DrawerContent:
+        if drawer_id in setup.DRAWERS:
+            try:
+                async with asyncio.timeout(8), self.api() as api:
+                    return await self._setup.drawer(api, drawer_id, view)
+            except (ApiError, ConnectionError, TimeoutError) as exc:
+                raise ValueError(str(exc) or "Convoy did not answer in time.") from exc
         (host, _), state = self._known(view), self._state()
         assert state is not None  # _known() found the host in it
         if drawer_id == "import":
@@ -1010,6 +1183,8 @@ class ConvoyPlugin(Plugin):
         self, drawer_id: str, action: str, params: dict[str, str]
     ) -> ActionResult:
         try:
+            if drawer_id in setup.DRAWERS:
+                return await self._setup.drawer_action(action, params)
             (host, mine), package = self._known(params), params.get("package", "")
             if action == "import":
                 job = await self.ctx.start_job("import", [mine], {"package": package})
@@ -1075,8 +1250,8 @@ class ConvoyPlugin(Plugin):
 
     async def _ask(self, host: ConvoyHost, verb: str, body: dict[str, Any]) -> ActionResult:
         """What Convoy has to say about it, before anything that may restart the host."""
-        async with self._api() as api:
-            found = await api.simulate(host, verb, body, self._user())
+        async with self.api() as api:
+            found = await api.simulate(host, verb, body, self.user())
         if not found.ok:
             return ActionResult(ok=False, message=" ".join(map(_sentence, found.blockers)))
         what = f"{verb.capitalize()} {found.package or body['package']}"

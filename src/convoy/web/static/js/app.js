@@ -139,6 +139,15 @@ async function api(path, options = {}) {
   return resp.status === 204 ? null : resp.json();
 }
 
+// Every item of the setup (environment, server, firewall, credential set) comes
+// with a `revision`, and each change sends back the one that was on screen, or
+// null for a new item. The server refuses it (409) if someone else changed the
+// item meanwhile, so nobody's change is lost unseen. Always the revision of what
+// the operator was looking at, never one fetched just before sending.
+function atRevision(url, revision) {
+  return `${url}?revision=${encodeURIComponent(revision)}`;
+}
+
 // Same contract as api() (401 -> session expiry, non-2xx -> Error from the
 // response's `.detail`, JSON body otherwise) but via XMLHttpRequest instead
 // of fetch() — only XHR exposes upload-progress events (xhr.upload's
@@ -1027,7 +1036,7 @@ async function renderEnvManageList() {
         const resp = await api(`/api/environments/${encodeURIComponent(env.name)}/rename`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: newName }),
+          body: JSON.stringify({ name: newName, revision: env.revision }),
         });
         cacheClearCreds(); // env name changed — cached keys are now stale
         noteFirstRunChoice();
@@ -1036,7 +1045,10 @@ async function renderEnvManageList() {
         if (wasCurrent) await selectEnvironment(resp.name); // refresh env-scoped views
         envManageExpanded = resp.name;
         await renderEnvManageList();
-      } catch (e) { toast("Rename failed: " + e.message, "error"); }
+      } catch (e) {
+        toast("Rename failed: " + e.message, "error");
+        await renderEnvManageList(); // as it is now, if someone else changed it
+      }
     });
 
     // Environment type. One picker over what used to be two independent
@@ -1063,7 +1075,7 @@ async function renderEnvManageList() {
         await api(`/api/environments/${encodeURIComponent(env.name)}/type`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(ENV_TYPE_FLAGS[chosen]),
+          body: JSON.stringify({ ...ENV_TYPE_FLAGS[chosen], revision: env.revision }),
         });
         noteFirstRunChoice();
         await loadEnvironments();
@@ -1074,6 +1086,7 @@ async function renderEnvManageList() {
         await renderEnvManageList();
       } catch (e) {
         toast("Could not change environment type: " + e.message, "error");
+        await renderEnvManageList();
       }
     });
 
@@ -1089,7 +1102,10 @@ async function renderEnvManageList() {
         danger: true,
       })) return;
       try {
-        await api(`/api/environments/${encodeURIComponent(env.name)}`, { method: "DELETE" });
+        await api(
+          atRevision(`/api/environments/${encodeURIComponent(env.name)}`, env.revision),
+          { method: "DELETE" },
+        );
         const wasCurrent = currentEnv === env.name;
         if (wasCurrent) {
           cacheClearCreds(); // deleted the active env — nothing cached should linger
@@ -1103,7 +1119,10 @@ async function renderEnvManageList() {
           await Promise.all([loadServers(), loadCredentialSets(), refreshStatus()]);
         }
         await renderEnvManageList();
-      } catch (e) { toast("Delete failed: " + e.message, "error"); }
+      } catch (e) {
+        toast("Delete failed: " + e.message, "error");
+        await renderEnvManageList();
+      }
     });
 
     // Credential-storage toggle. Disabling purges any stored credentials, so we
@@ -1134,7 +1153,7 @@ async function renderEnvManageList() {
         await api(`/api/environments/${encodeURIComponent(env.name)}/credential-storage`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: enable }),
+          body: JSON.stringify({ enabled: enable, revision: env.revision }),
         });
         noteFirstRunChoice();
         cacheClearCreds(); // storage mode changed — drop any cached session creds
@@ -1144,6 +1163,7 @@ async function renderEnvManageList() {
       } catch (e) {
         toggle.checked = !enable; // revert on failure
         toast("Could not change credential storage: " + e.message, "error");
+        await renderEnvManageList();
       }
     });
 
@@ -1159,14 +1179,16 @@ async function renderEnvManageList() {
         await api(`/api/environments/${encodeURIComponent(env.name)}/skip-verify-default`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ skip_verify_by_default: skip }),
+          body: JSON.stringify({ skip_verify_by_default: skip, revision: env.revision }),
         });
         noteFirstRunChoice();
         await loadEnvironments();
         if (env.name === currentEnv) await loadServers(); // re-check existing rows' boxes
+        await renderEnvManageList(); // the environment has another revision now
       } catch (e) {
         skipVerifyToggle.checked = !skip; // revert on failure
         toast("Could not change skip-verify default: " + e.message, "error");
+        await renderEnvManageList();
       }
     });
     list.appendChild(row);
@@ -1274,11 +1296,11 @@ document.getElementById("env-add-form").addEventListener("submit", async (ev) =>
 // Executes immediately (services/prov_ops.py) — returns the already-finished
 // JobRecord; callers still prime lastJobStatus with it so pollJobs() (and any
 // other tab/session polling) picks up the real outcome without a re-fetch.
-async function addServer({ name, address, role, ssh_user, ssh_port, credential_set }) {
+async function addServer({ name, address, role, ssh_user, ssh_port, notes, credential_set, revision }) {
   return await api(`/api/environments/${encodeURIComponent(currentEnv)}/servers`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, address, role, ssh_user, ssh_port, credential_set }),
+    body: JSON.stringify({ name, address, role, ssh_user, ssh_port, notes, credential_set, revision }),
   });
 }
 
@@ -1312,8 +1334,12 @@ async function populateServerCredSelect(assignedSetName) {
   select.value = assignedSetName || "";
 }
 
+// The server in the modal, as it was read; null while adding one.
+let editingServer = null;
+
 async function openAddServerModal() {
   if (!currentEnv) { toast("Create an environment first (picker → New Environment…)."); return; }
+  editingServer = null;
   document.getElementById("server-form").reset();
   document.getElementById("sm-name").disabled = false;
   document.getElementById("server-modal-title").textContent = "Add server";
@@ -1324,6 +1350,7 @@ async function openAddServerModal() {
   document.getElementById("sm-name").focus();
 }
 async function openEditServerModal(srv, assignedSetName) {
+  editingServer = srv;
   document.getElementById("sm-name").value = srv.name;
   document.getElementById("sm-name").disabled = true;
   document.getElementById("sm-address").value = srv.address;
@@ -1370,6 +1397,8 @@ document.getElementById("server-form").addEventListener("submit", async (ev) => 
       // Storage-enabled: always explicit (clears to null if left at "none"),
       // matching this modal's previous always-fires-the-assignment behavior.
       credential_set: storageEnabled() ? (credSet || null) : undefined,
+      notes: editingServer?.notes, // not in this form, so passed on as they are
+      revision: editingServer?.revision ?? null,
     });
     lastJobStatus.set(job.id, job.status); // so pollJobs() catches it even if another tab is watching
     if (job.status !== "succeeded") {
@@ -1384,7 +1413,10 @@ document.getElementById("server-form").addEventListener("submit", async (ev) => 
     // "Not yet checked." An edit changes nothing on the host, so no watch.
     if (job.kind === "prov.add") await watchForStateRefresh();
     await Promise.all([loadJobs(), loadServers(), refreshStatus()]);
-  } catch (e) { toast("Save failed: " + e.message, "error"); }
+  } catch (e) {
+    toast("Save failed: " + e.message, "error");
+    await loadServers(); // the table then shows it as it is now
+  }
 });
 document.getElementById("server-modal-close").addEventListener("click", closeServerModal);
 document.getElementById("server-modal-cancel").addEventListener("click", closeServerModal);
@@ -1435,6 +1467,9 @@ function connectPrimaryStatus(message, cls) {
 // server over SSH.
 let _connectPrimaryPayload = null;
 
+// name → revision of each server in the table, refreshed by loadServers().
+let serverRevisions = new Map();
+
 document.getElementById("connect-primary-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   if (!currentEnv) { toast("Create an environment first (picker → New Environment…)."); return; }
@@ -1453,6 +1488,7 @@ document.getElementById("connect-primary-form").addEventListener("submit", async
     ssh_user: sshUser,
     ssh_port: Number(document.getElementById("cp-port").value) || 22,
     credential_set: credSet,
+    revision: serverRevisions.get(name) ?? null,
   };
   try {
     const preview = await api(
@@ -1770,7 +1806,11 @@ async function loadSmart1Cloud() {
   );
 }
 
+// Of the connection that the modal shows; null before there is one.
+let s1cRevision = null;
+
 async function openS1cModal() {
+  s1cRevision = null;
   const form = document.getElementById("s1c-form");
   form.reset();
   addPasswordReveals(form);
@@ -1786,6 +1826,7 @@ async function openS1cModal() {
     if (conn) {
       document.getElementById("s1c-prefix").value = conn.maas_host;
       document.getElementById("s1c-tenant").value = conn.tenant_uuid;
+      s1cRevision = conn.revision;
     }
   } catch { /* first-time connect, or a read that failed — leave it blank */ }
 }
@@ -1815,6 +1856,7 @@ document.getElementById("s1c-form").addEventListener("submit", async (ev) => {
         maas_prefix: document.getElementById("s1c-prefix").value.trim(),
         tenant_uuid: document.getElementById("s1c-tenant").value.trim(),
         api_key: document.getElementById("s1c-key").value,
+        revision: s1cRevision,
       }),
     });
     lastJobStatus.set(job.id, job.status);
@@ -2026,6 +2068,7 @@ document.getElementById("discover-import").addEventListener("click", async () =>
           name, address, role,
           ssh_user: storageEnabled() ? undefined : discoverPrimarySshUser,
           credential_set: (storageEnabled() && discoverPrimaryCredSet) || undefined,
+          revision: null, // never over one that is there by now
         }),
       });
       lastJobStatus.set(job.id, job.status); // so pollJobs() catches it even if another tab is watching
@@ -2370,6 +2413,7 @@ async function saveBootstrapCredential(setName, username, password, expertPasswo
         ssh_password: password,
         expert_password: expertPassword,
         default_if_none: true, // first credentials become the environment default
+        revision: credentialSets.find((s) => s.name === name)?.revision ?? null,
       }),
     });
     lastJobStatus.set(job.id, job.status);
@@ -2858,6 +2902,7 @@ async function loadServers() {
   const assignedByName = new Map(servers.map((s) => [s.name, s.credential_set]));
   const stateByName = new Map(servers.map((s) => [s.name, s]));
   const credSetByName = new Map(sets.map((s) => [s.name, s]));
+  serverRevisions = new Map(editable.map((s) => [s.name, s.revision]));
 
   populatePackageSelect(document.getElementById("bulk-import-package"), packages, { skipAgents: true });
   setAgentPackages(packages);
@@ -2896,13 +2941,16 @@ async function loadServers() {
         // Executes immediately as a tracked prov.delete job — see the server
         // form submit handler above for the same immediate-outcome model.
         const job = await api(
-          `/api/environments/${encodeURIComponent(currentEnv)}/servers/${encodeURIComponent(srv.name)}`,
+          atRevision(
+            `/api/environments/${encodeURIComponent(currentEnv)}/servers/${encodeURIComponent(srv.name)}`,
+            srv.revision,
+          ),
           { method: "DELETE" },
         );
         lastJobStatus.set(job.id, job.status); // so pollJobs() catches it even if another tab is watching
         if (job.status !== "succeeded") toast("Remove failed: " + (job.error || "unknown error"), "error");
         await Promise.all([loadJobs(), loadServers(), refreshStatus()]);
-      } catch (e) { toast("Remove failed: " + e.message, "error"); }
+      } catch (e) { toast("Remove failed: " + e.message, "error"); await loadServers(); }
     });
     infoTbody.appendChild(info);
   }
@@ -3875,6 +3923,9 @@ document.getElementById("fw-filter-clear").addEventListener("click", () => {
 // this). A stale call now bails out before touching the DOM instead.
 let _firewallsLoadToken = 0;
 
+// name → revision of each firewall in the table, refreshed by loadFirewalls().
+let firewallRevisions = new Map();
+
 async function loadFirewalls() {
   const token = ++_firewallsLoadToken;
   const tbody = document.querySelector("#firewalls-table tbody");
@@ -3896,6 +3947,7 @@ async function loadFirewalls() {
   const savedSelections = captureRowSelections(tbody, ".fw-name-link");
   tbody.replaceChildren();
   const stateByName = new Map(firewalls.map((f) => [f.name, f]));
+  firewallRevisions = new Map(editable.map((f) => [f.name, f.revision]));
   populateFirewallTagsDatalist(editable);
 
   populatePackageSelect(document.getElementById("fw-bulk-import-package"), packages, { skipAgents: true });
@@ -4233,6 +4285,7 @@ async function saveSparkCredential({ name, ssh_username, ssh_password, expert_pa
         ssh_password,
         expert_password,
         api_key: api_key || null,
+        revision: credentialSets.find((s) => s.name === setName)?.revision ?? null,
       }),
     });
     lastJobStatus.set(job.id, job.status);
@@ -4409,6 +4462,7 @@ function updateFirewallRemoveButton() {
 document.getElementById("fw-remove-selected-btn").addEventListener("click", async () => {
   const names = selectedFirewallNames();
   if (!names.length || !currentEnv) return;
+  const revisions = firewallRevisions; // as they were on screen when this was clicked
   const listed = names.length <= 10
     ? names.join(", ")
     : `${names.slice(0, 10).join(", ")} and ${names.length - 10} more`;
@@ -4427,7 +4481,10 @@ document.getElementById("fw-remove-selected-btn").addEventListener("click", asyn
   for (const name of names) {
     try {
       const job = await api(
-        `/api/environments/${encodeURIComponent(currentEnv)}/firewalls/${encodeURIComponent(name)}`,
+        atRevision(
+          `/api/environments/${encodeURIComponent(currentEnv)}/firewalls/${encodeURIComponent(name)}`,
+          revisions.get(name),
+        ),
         { method: "DELETE" },
       );
       lastJobStatus.set(job.id, job.status); // so pollJobs() catches it from any tab
@@ -4527,11 +4584,11 @@ async function populateFirewallCredSelect(assignedSetName) {
 
 // `credential_set` (string, null, or omitted/undefined) rides in the same
 // prov.add/prov.edit job — see addServer above. Returns the JobRecord too.
-async function addFirewall({ name, address, role, ssh_user, ssh_port, credential_set, tags }) {
+async function addFirewall({ name, address, role, ssh_user, ssh_port, notes, credential_set, tags, revision }) {
   return await api(`/api/environments/${encodeURIComponent(currentEnv)}/firewalls`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, address, role, ssh_user, ssh_port, credential_set, tags }),
+    body: JSON.stringify({ name, address, role, ssh_user, ssh_port, notes, credential_set, tags, revision }),
   });
 }
 
@@ -4600,6 +4657,9 @@ function populateFirewallTagsDatalist(editableFirewalls) {
 // which replaces the row-level Remove button (the row's only action now is
 // the name link, which opens straight into this modal).
 let editingFirewallName = null;
+// The same firewall as it was read. Its revision moves on when the modal's own
+// cluster and domain buttons change it.
+let editingFirewall = null;
 
 // Set when the operator picks "bootstrap a dedicated account" in the Spark
 // credential-scenario modal (see fm-role change listener below) — the
@@ -4628,6 +4688,7 @@ document.getElementById("fm-role").addEventListener("change", async (ev) => {
 async function openAddFirewallModal() {
   if (!currentEnv) { toast("Create an environment first (picker → New Environment…)."); return; }
   editingFirewallName = null;
+  editingFirewall = null;
   pendingSparkBootstrap = false;
   document.getElementById("firewall-form").reset();
   document.getElementById("fm-name").disabled = false;
@@ -4646,6 +4707,7 @@ async function openAddFirewallModal() {
 }
 async function openEditFirewallModal(fw, assignedSetName, clusterName, mdsDomain) {
   editingFirewallName = fw.name;
+  editingFirewall = { ...fw };
   pendingSparkBootstrap = false;
   document.getElementById("fm-name").value = fw.name;
   document.getElementById("fm-name").disabled = true;
@@ -4707,13 +4769,16 @@ async function populateFirewallDomainSelect(currentDomain) {
 document.getElementById("fm-cluster-recheck").addEventListener("click", async () => {
   const name = editingFirewallName;
   if (!name) return;
+  const editing = editingFirewall;
   const btn = document.getElementById("fm-cluster-recheck");
   btn.disabled = true;
   document.getElementById("fm-cluster-status").textContent = "checking…";
   try {
-    const result = await api(envUrl(`/firewalls/${encodeURIComponent(name)}/cluster-recheck`), {
-      method: "POST",
-    });
+    const result = await api(
+      atRevision(envUrl(`/firewalls/${encodeURIComponent(name)}/cluster-recheck`), editing.revision),
+      { method: "POST" },
+    );
+    if (result.resolved) editing.revision = result.revision;
     document.getElementById("fm-cluster-name").value = result.cluster_name || "";
     document.getElementById("fm-cluster-status").textContent = result.resolved
       ? "resolved via Management API"
@@ -4732,15 +4797,17 @@ document.getElementById("fm-cluster-recheck").addEventListener("click", async ()
 document.getElementById("fm-cluster-save").addEventListener("click", async () => {
   const name = editingFirewallName;
   if (!name) return;
+  const editing = editingFirewall;
   const btn = document.getElementById("fm-cluster-save");
   const value = document.getElementById("fm-cluster-name").value.trim();
   btn.disabled = true;
   try {
-    await api(envUrl(`/firewalls/${encodeURIComponent(name)}/cluster-name`), {
+    const saved = await api(envUrl(`/firewalls/${encodeURIComponent(name)}/cluster-name`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cluster_name: value || null }),
+      body: JSON.stringify({ cluster_name: value || null, revision: editing.revision }),
     });
+    editing.revision = saved.revision;
     document.getElementById("fm-cluster-status").textContent = "saved";
     await loadFirewalls();
   } catch (e) {
@@ -4755,15 +4822,17 @@ document.getElementById("fm-cluster-save").addEventListener("click", async () =>
 document.getElementById("fm-domain-save").addEventListener("click", async () => {
   const name = editingFirewallName;
   if (!name) return;
+  const editing = editingFirewall;
   const btn = document.getElementById("fm-domain-save");
   const value = document.getElementById("fm-domain-select").value;
   btn.disabled = true;
   try {
-    await api(envUrl(`/firewalls/${encodeURIComponent(name)}/mds-domain`), {
+    const saved = await api(envUrl(`/firewalls/${encodeURIComponent(name)}/mds-domain`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mds_domain: value || null }),
+      body: JSON.stringify({ mds_domain: value || null, revision: editing.revision }),
     });
+    editing.revision = saved.revision;
     document.getElementById("fm-domain-status").textContent = "saved";
     await loadFirewalls();
   } catch (e) {
@@ -4809,6 +4878,8 @@ document.getElementById("firewall-form").addEventListener("submit", async (ev) =
       // The full current list, not a diff — same replace-on-every-save
       // semantics as notes (see services/prov_ops.py's tags handling).
       tags: currentFirewallTags,
+      notes: editingFirewall?.notes, // not in this form, so passed on as they are
+      revision: editingFirewall?.revision ?? null,
     });
     lastJobStatus.set(job.id, job.status); // so pollJobs() catches it even if another tab is watching
     if (job.status !== "succeeded") {
@@ -4823,10 +4894,14 @@ document.getElementById("firewall-form").addEventListener("submit", async (ev) =
       pendingSparkBootstrap = false;
       await openSparkBootstrapModal(name);
     }
-  } catch (e) { toast("Save failed: " + e.message, "error"); }
+  } catch (e) {
+    toast("Save failed: " + e.message, "error");
+    await loadFirewalls(); // the table then shows it as it is now
+  }
 });
 document.getElementById("firewall-modal-remove").addEventListener("click", async () => {
   const name = editingFirewallName;
+  const editing = editingFirewall;
   if (!name || !currentEnv) return;
   if (!await confirmDialog({
     title: `Remove firewall ${name}?`,
@@ -4840,7 +4915,10 @@ document.getElementById("firewall-modal-remove").addEventListener("click", async
     // Executes immediately as a tracked prov.delete job — see the firewall
     // form submit handler above.
     const job = await api(
-      `/api/environments/${encodeURIComponent(currentEnv)}/firewalls/${encodeURIComponent(name)}`,
+      atRevision(
+        `/api/environments/${encodeURIComponent(currentEnv)}/firewalls/${encodeURIComponent(name)}`,
+        editing.revision,
+      ),
       { method: "DELETE" },
     );
     lastJobStatus.set(job.id, job.status); // so pollJobs() catches it even if another tab is watching
@@ -5106,6 +5184,7 @@ document.getElementById("discover-firewalls-import").addEventListener("click", a
           credential_set: credentialSet,
           cluster_name: r.dataset.clusterName || undefined,
           mds_domain: r.dataset.mdsDomain || undefined,
+          revision: null, // never over one that is there by now
         }),
       });
       lastJobStatus.set(job.id, job.status); // so pollJobs() catches it even if another tab is watching
@@ -5823,9 +5902,15 @@ async function loadCredentialSets() {
     defaultBtn.classList.toggle("hidden", set.is_default);
     defaultBtn.addEventListener("click", async () => {
       try {
-        await api(envUrl(`/credentials/${encodeURIComponent(set.name)}/default`), { method: "POST" });
+        await api(
+          atRevision(envUrl(`/credentials/${encodeURIComponent(set.name)}/default`), set.revision),
+          { method: "POST" },
+        );
         await loadCredentialSets();
-      } catch (e) { toast("Could not set default: " + e.message, "error"); }
+      } catch (e) {
+        toast("Could not set default: " + e.message, "error");
+        await loadCredentialSets();
+      }
     });
     row.querySelector(".cs-user").textContent = set.ssh_username ?? "";
     row.querySelector(".cs-auth").textContent = set.ssh_auth; // password | key | none
@@ -5841,10 +5926,16 @@ async function loadCredentialSets() {
         danger: true,
       })) return;
       try {
-        const job = await api(envUrl(`/credentials/${encodeURIComponent(set.name)}`), { method: "DELETE" });
+        const job = await api(
+          atRevision(envUrl(`/credentials/${encodeURIComponent(set.name)}`), set.revision),
+          { method: "DELETE" },
+        );
         lastJobStatus.set(job.id, job.status);
         await Promise.all([loadJobs(), loadCredentialSets(), loadServers()]);
-      } catch (e) { toast("Delete failed to start: " + e.message, "error"); }
+      } catch (e) {
+        toast("Delete failed: " + e.message, "error");
+        await loadCredentialSets();
+      }
     });
     tbody.appendChild(row);
   }
@@ -5909,6 +6000,7 @@ function updateApiOnlyVisibility() {
 // Whether the credential modal is editing an existing set (vs. adding a new one).
 // In edit mode, blank secret fields keep the set's current value (backend merges).
 let credEditMode = false;
+let credEditRevision = null; // of the set as it was when the modal opened; null for a new one
 
 document.getElementById("credential-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -5966,13 +6058,15 @@ document.getElementById("credential-form").addEventListener("submit", async (ev)
         // Never from a hidden field: null means "unchanged" on an edit, so the
         // tenant's own set keeps its key if it is ever opened here.
         api_key: (apiOffered && apiInput.value) || null,
+        revision: credEditRevision,
       }),
     });
     lastJobStatus.set(job.id, job.status);
     closeCredAddModal(); // resets the form so no secrets linger in the DOM
     await Promise.all([loadJobs(), loadCredentialSets(), loadServers()]);
   } catch (e) {
-    toast("Save failed to start: " + e.message, "error");
+    toast("Save failed: " + e.message, "error");
+    await loadCredentialSets(); // the table then shows it as it is now
   }
 });
 
@@ -6010,6 +6104,7 @@ function openCredAddModal() {
   addPasswordReveals(form);
   resetPasswordReveals(form); // never inherit the last visit's revealed state
   credEditMode = false;
+  credEditRevision = null;
   document.getElementById("cred-add-title").textContent = "Add credential set";
   document.getElementById("cred-add-hint").classList.remove("hidden");
   document.getElementById("cred-edit-hint").classList.add("hidden");
@@ -6036,6 +6131,7 @@ function openCredEditModal(set) {
   addPasswordReveals(form);
   resetPasswordReveals(form);
   credEditMode = true;
+  credEditRevision = set.revision;
   document.getElementById("cred-add-title").textContent = "Edit credential set";
   document.getElementById("cred-add-hint").classList.add("hidden");
   const editHint = document.getElementById("cred-edit-hint");

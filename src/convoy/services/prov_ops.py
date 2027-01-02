@@ -47,7 +47,8 @@ from typing import Final
 
 from ..errors import InventoryError
 from ..reporting import get_logger
-from ..store import JobRecord, JobStatus, Store, utcnow
+from ..revisions import UNCHECKED, Expected, check_revision, host_revision, setup_change
+from ..store import JobRecord, JobStatus, RequestKey, Store, utcnow
 from .environments import EnvironmentManager
 from .firewalls import FirewallManager
 
@@ -58,14 +59,14 @@ JOB_EDIT = "prov.edit"
 JOB_DELETE = "prov.delete"
 
 
-class _Unset:
+class Unset:
     __slots__ = ()
 
     def __repr__(self) -> str:
         return "<unset>"
 
 
-UNSET: Final = _Unset()
+UNSET: Final = Unset()
 
 
 class ProvisioningJobService:
@@ -93,6 +94,7 @@ class ProvisioningJobService:
 
     # -- submit: management servers ----------------------------------------------
 
+    @setup_change
     def submit_put_server(
         self,
         environment: str,
@@ -103,13 +105,22 @@ class ProvisioningJobService:
         ssh_user: str,
         ssh_port: int,
         notes: str | None,
-        credential_set: str | _Unset | None = UNSET,
+        credential_set: str | Unset | None = UNSET,
         triggered_by: str | None = None,
+        expected: Expected = UNCHECKED,
+        request: RequestKey | None = None,
     ) -> JobRecord:
-        kind = JOB_ADD if self._store.get_env_host(environment, name) is None else JOB_EDIT
+        current = self._store.get_env_host(environment, name)
+        check_revision(f"server {name!r}", host_revision(current), expected)
+        kind = JOB_ADD if current is None else JOB_EDIT
         params = _put_params("server", address, role, ssh_user, ssh_port, notes, credential_set)
         job = self._start(
-            kind, target=name, environment=environment, params=params, triggered_by=triggered_by
+            kind,
+            target=name,
+            environment=environment,
+            params=params,
+            triggered_by=triggered_by,
+            request=request,
         )
         try:
             self._do_put(job)
@@ -117,17 +128,27 @@ class ProvisioningJobService:
             self._fail(job, exc)
         return self._store.get_job(job.id)
 
+    @setup_change
     def submit_delete_server(
-        self, environment: str, name: str, *, triggered_by: str | None = None
+        self,
+        environment: str,
+        name: str,
+        *,
+        triggered_by: str | None = None,
+        expected: Expected = UNCHECKED,
+        request: RequestKey | None = None,
     ) -> JobRecord:
-        if self._store.get_env_host(environment, name) is None:
+        current = self._store.get_env_host(environment, name)
+        if current is None:
             raise InventoryError(f"server {name!r} not found in environment {environment!r}")
+        check_revision(f"server {name!r}", host_revision(current), expected)
         job = self._start(
             JOB_DELETE,
             target=name,
             environment=environment,
             params={"entity": "server"},
             triggered_by=triggered_by,
+            request=request,
         )
         try:
             self._do_delete(job)
@@ -137,6 +158,7 @@ class ProvisioningJobService:
 
     # -- submit: firewalls --------------------------------------------------------
 
+    @setup_change
     def submit_put_firewall(
         self,
         environment: str,
@@ -147,19 +169,26 @@ class ProvisioningJobService:
         ssh_user: str,
         ssh_port: int,
         notes: str | None,
-        credential_set: str | _Unset | None = UNSET,
+        credential_set: str | Unset | None = UNSET,
         cluster_name: str | None = None,
         mds_domain: str | None = None,
         tags: list[str] | None = None,
+        replace_details: bool = False,
         triggered_by: str | None = None,
+        expected: Expected = UNCHECKED,
+        request: RequestKey | None = None,
     ) -> JobRecord:
-        kind = JOB_ADD if self._store.get_firewall(environment, name) is None else JOB_EDIT
+        current = self._store.get_firewall(environment, name)
+        check_revision(f"firewall {name!r}", host_revision(current), expected)
+        kind = JOB_ADD if current is None else JOB_EDIT
         params = _put_params("firewall", address, role, ssh_user, ssh_port, notes, credential_set)
         # Only meaningful on a genuine creation — see _do_put, which applies it
         # solely when kind is JOB_ADD. Riding along on every edit's params
         # would be harmless in isolation, but gating in one place (there,
         # not here) is what actually guarantees an edit can never overwrite a
         # previously-detected cluster name (or MDS domain) back to None.
+        # The API, which has the stored values to start from, says replace_details.
+        params["replace_details"] = replace_details
         params["cluster_name"] = cluster_name
         params["mds_domain"] = mds_domain
         # Unlike cluster_name/mds_domain, tags are plain operator-edited data
@@ -167,7 +196,12 @@ class ProvisioningJobService:
         # kind-gated.
         params["tags"] = tags or []
         job = self._start(
-            kind, target=name, environment=environment, params=params, triggered_by=triggered_by
+            kind,
+            target=name,
+            environment=environment,
+            params=params,
+            triggered_by=triggered_by,
+            request=request,
         )
         try:
             self._do_put(job)
@@ -175,17 +209,27 @@ class ProvisioningJobService:
             self._fail(job, exc)
         return self._store.get_job(job.id)
 
+    @setup_change
     def submit_delete_firewall(
-        self, environment: str, name: str, *, triggered_by: str | None = None
+        self,
+        environment: str,
+        name: str,
+        *,
+        triggered_by: str | None = None,
+        expected: Expected = UNCHECKED,
+        request: RequestKey | None = None,
     ) -> JobRecord:
-        if self._store.get_firewall(environment, name) is None:
+        current = self._store.get_firewall(environment, name)
+        if current is None:
             raise InventoryError(f"firewall {name!r} not found in environment {environment!r}")
+        check_revision(f"firewall {name!r}", host_revision(current), expected)
         job = self._start(
             JOB_DELETE,
             target=name,
             environment=environment,
             params={"entity": "firewall"},
             triggered_by=triggered_by,
+            request=request,
         )
         try:
             self._do_delete(job)
@@ -235,9 +279,10 @@ class ProvisioningJobService:
             # SSH port) from wiping out a previously-detected cluster name or
             # MDS domain. Manual correction of either goes through its own
             # dedicated endpoint instead (set_cluster_name / set_domain).
-            if job.kind == JOB_ADD and cluster_name:
+            replace = bool(p.get("replace_details"))
+            if replace or (job.kind == JOB_ADD and cluster_name):
                 self._firewall_manager.set_cluster_name(environment, name, cluster_name)
-            if job.kind == JOB_ADD and mds_domain:
+            if replace or (job.kind == JOB_ADD and mds_domain):
                 self._firewall_manager.set_domain(environment, name, mds_domain)
             noun = "firewall"
         verb = "added" if job.kind == JOB_ADD else "updated"
@@ -276,6 +321,7 @@ class ProvisioningJobService:
         environment: str,
         params: dict[str, object],
         triggered_by: str | None,
+        request: RequestKey | None,
     ) -> JobRecord:
         job = JobRecord(
             kind=kind,
@@ -286,7 +332,7 @@ class ProvisioningJobService:
             status=JobStatus.RUNNING,
             started_at=utcnow(),
         )
-        self._store.insert_job(job)
+        self._store.insert_job(job, request)
         return job
 
     def _succeed(self, job: JobRecord, message: str) -> None:
@@ -306,7 +352,7 @@ def _put_params(
     ssh_user: str,
     ssh_port: int,
     notes: str | None,
-    credential_set: str | _Unset | None,
+    credential_set: str | Unset | None,
 ) -> dict[str, object]:
     params: dict[str, object] = {
         "entity": entity,
@@ -321,4 +367,4 @@ def _put_params(
     return params
 
 
-__all__ = ["JOB_ADD", "JOB_DELETE", "JOB_EDIT", "UNSET", "ProvisioningJobService"]
+__all__ = ["JOB_ADD", "JOB_DELETE", "JOB_EDIT", "UNSET", "ProvisioningJobService", "Unset"]

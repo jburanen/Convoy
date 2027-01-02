@@ -29,7 +29,11 @@ class Status(BaseModel):
 
     @property
     def deploys(self) -> bool:
-        return self.scope == "deploy"
+        return self.scope in ("deploy", "manage")
+
+    @property
+    def manages(self) -> bool:
+        return self.scope == "manage"
 
 
 class ConvoyHost(BaseModel):
@@ -76,6 +80,7 @@ class Job(BaseModel):
     environment: str | None = None  # None, as host, for a job on a package of Convoy
     host: str | None = None
     package: str | None = None
+    credential_set: str | None = None
     status: str
     finished: bool
     status_text: str | None = None
@@ -195,6 +200,16 @@ class Api:
         """Only for Requests.send(), which makes sure that it does not start twice."""
         return await self._ask("POST", path, type_, body, timeout=timeout)
 
+    async def get(self, path: str, type_: type[T], timeout: float = 30) -> T:
+        """Of the setup (setup.py)."""
+        return await self._ask("GET", path, type_, timeout=timeout)
+
+    async def change(
+        self, path: str, type_: type[T], body: dict[str, Any], user: str | None, timeout: float
+    ) -> T:
+        """Of the setup, what starts no job."""
+        return await self._ask("POST", path, type_, body | _by(user), timeout=timeout)
+
 
 def _by(user: str | None) -> dict[str, str]:
     return {"user": user} if user else {}
@@ -206,6 +221,11 @@ def _part(text: str) -> str:
 
 def host_path(host: ConvoyHost) -> str:
     return f"/environments/{_part(host.environment)}/hosts/{_part(host.name)}"
+
+
+def setup_path(*parts: str) -> str:
+    """``parts``: an environment, and what of it."""
+    return "/".join(["/setup/environments", *map(_part, parts)])
 
 
 def package_path(filename: str) -> str:
