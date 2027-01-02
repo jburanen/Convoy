@@ -16,8 +16,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from ..credentials import CredentialSetInfo, CredentialStore
-from ..errors import CredentialError, InventoryError, JobError
+from ..credentials import CredentialKind, CredentialSetInfo, CredentialStore
+from ..errors import CredentialError, InventoryError, JobConflictError, JobError
 from ..inventory import Host
 from ..reporting import get_logger
 from ..revisions import (
@@ -27,7 +27,7 @@ from ..revisions import (
     host_revision,
     setup_change,
 )
-from ..store import EnvHostRow, EnvironmentRow, FirewallRow, JobRecord, RequestKey, Store
+from ..store import EnvHostRow, EnvironmentRow, FirewallRow, JobRecord, JobStatus, RequestKey, Store
 from ..transport.ssh import forget_host_key
 from .api_access import ApiAccessDiagnosis, ApiAccessService
 from .automation import Caller, once
@@ -125,6 +125,18 @@ class Secrets:
     @property
     def given(self) -> list[str]:
         return [name for name, value in vars(self).items() if value is not None]
+
+
+@dataclass(frozen=True, repr=False)
+class NewAccount:
+    """That a bootstrap makes on a server. With ``save_as`` it is also stored, as a
+    credential set of that name: a new one, or the one that has ``revision``."""
+
+    username: str
+    password: str
+    expert_password: str | None = None
+    save_as: str | None = None
+    revision: str | None = None
 
 
 class SetupService:
@@ -487,28 +499,83 @@ class SetupService:
         ssh_port: int,
         login_username: str,
         login_password: str,
-        account_username: str,
-        account_password: str,
+        account: NewAccount | str,
         caller: Caller,
     ) -> JobRecord:
-        request = caller.request(
-            "bootstrap-server", environment, address, ssh_port, login_username, account_username
+        """``account``: one to make, or the name of the credential set that has it.
+
+        It is stored before the job starts, as in the web UI: once it is on the
+        server, Convoy has it, however the job ends."""
+        asked: list[object] = [environment, address, ssh_port, login_username]
+        if isinstance(account, str):
+            asked += [None, account]
+        else:
+            asked.append(account.username)
+            if account.save_as is not None:
+                asked += [account.save_as, account.revision]
+        request = caller.request("bootstrap-server", *asked)
+
+        def submit() -> JobRecord:
+            made = (
+                self._stored_account(environment, account) if isinstance(account, str) else account
+            )
+            what = {
+                "address": address,
+                "login_username": login_username,
+                "login_password": login_password,
+                "account_username": made.username,
+                "account_password": made.password,
+            }
+            if made.save_as is not None:
+                self._mgmt_bootstrap.check(environment, **what)  # before anything is stored
+                self._store_account(environment, made, made.save_as, caller)
+            try:
+                return self._mgmt_bootstrap.submit_bootstrap(
+                    environment,
+                    ssh_port=ssh_port,
+                    triggered_by=caller.name,
+                    request=request,
+                    **what,
+                )
+            except JobConflictError as exc:
+                if made.save_as is None:
+                    raise
+                raise JobConflictError(
+                    f"{exc} (the credential set {made.save_as!r} was stored)"
+                ) from exc
+
+        return once(self._store, request, submit)
+
+    def _stored_account(self, environment: str, name: str) -> NewAccount:
+        self._storing(environment)
+        row = self._store.get_credential_set_by_name(environment, name)
+        if row is None or self._credentials is None:
+            raise InventoryError(f"credential set {name!r} not found in {environment!r}")
+        login = self._credentials.get_set_bundle(row.id, name).get(CredentialKind.SSH_PASSWORD)
+        if login is None or not login.username:
+            raise CredentialError(
+                f"credential set {name!r} needs an SSH username and a password, not a key, to "
+                "make its account on a server"
+            )
+        return NewAccount(login.username, login.reveal())
+
+    def _store_account(
+        self, environment: str, account: NewAccount, name: str, caller: Caller
+    ) -> None:
+        job = self._storing(environment).submit_put(
+            environment,
+            name=name,
+            ssh_username=account.username,
+            ssh_password=account.password,
+            ssh_private_key=None,
+            expert_password=account.expert_password,
+            api_key=None,
+            default_if_none=True,
+            triggered_by=caller.name,
+            expected=account.revision,
         )
-        return once(
-            self._store,
-            request,
-            lambda: self._mgmt_bootstrap.submit_bootstrap(
-                environment,
-                address=address,
-                ssh_port=ssh_port,
-                login_username=login_username,
-                login_password=login_password,
-                account_username=account_username,
-                account_password=account_password,
-                triggered_by=caller.name,
-                request=request,
-            ),
-        )
+        if job.status is not JobStatus.SUCCEEDED:
+            raise CredentialError(f"the account could not be stored: {job.error}")
 
     def connect_primary(
         self,
@@ -668,6 +735,7 @@ __all__ = [
     "EnvironmentType",
     "EnvironmentView",
     "HostChange",
+    "NewAccount",
     "Secrets",
     "SetupHost",
     "SetupService",

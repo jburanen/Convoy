@@ -98,6 +98,10 @@ def _package(help: str, *, required: bool) -> InputField:
     )
 
 
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in text.split("-")[0].split(".")[:2] if x.isdecimal())
+
+
 # For administrators, in setup.py.
 SETUP_ACTIONS = (
     (
@@ -146,8 +150,33 @@ SETUP_ACTIONS = (
         "Let Convoy accept the SSH key that a rebuilt host has.",
     ),
     (
+        "guide_job",
+        "Show the job of the setup",
+        "Go to the job of the step that is going on.",
+    ),
+    (
+        "guide_close",
+        "Close the steps of the setup",
+        "Nothing else happens.",
+    ),
+    (
+        "sign_in_said",
+        "Show why Convoy could not sign in",
+        "To the hosts that were added.",
+    ),
+    (
+        "sign_in_close",
+        "Close the sign-ins of the setup",
+        "Nothing else happens.",
+    ),
+    (
+        "bootstrap_refused",
+        "Bootstrap credentials on firewalls",
+        "On those that were added and refused the login, through the Management API.",
+    ),
+    (
         "bootstrap_firewall",
-        "Make an account on a firewall",
+        "Bootstrap credentials on a firewall",
         "Let Convoy make the account of its credential set, through the Management API.",
     ),
     (
@@ -167,12 +196,12 @@ SETUP_ACTIONS = (
     ),
     (
         "bootstrap",
-        "Make an account on a management server",
-        "Let Convoy make the account that it will use.",
+        "Bootstrap a management server",
+        "Let Convoy make the account that it will use, and store it as a credential set.",
     ),
     (
         "connect_primary",
-        "Connect a primary server",
+        "Connect to a primary server",
         "Let Convoy make an API key on the primary management server.",
     ),
     (
@@ -216,7 +245,7 @@ class ConvoyPlugin(Plugin):
         '<g transform="translate(6.75 6.75) scale(.4375)" stroke-width="3.4">'
         '<path d="M23 4v6h-6M1 20v-6h6"/>'
         '<path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></g>',
-        version="0.4.0",
+        version="0.5.0",
         description="Upload, import, install and uninstall hotfixes and upgrades on Check Point "
         "management servers and firewalls, through Convoy.",
         author="Convoy contributors",
@@ -565,7 +594,16 @@ class ConvoyPlugin(Plugin):
                 width=12,
                 height=3,
                 fit="height",
-                actions=["said", "api_access", "repair_api"],
+                actions=[
+                    "said",
+                    "api_access",
+                    "repair_api",
+                    "guide_job",
+                    "guide_close",
+                    "sign_in_said",
+                    "sign_in_close",
+                    "bootstrap_refused",
+                ],
                 admin_only=True,
                 page="environment",
             ),
@@ -648,6 +686,13 @@ class ConvoyPlugin(Plugin):
         state = self._state()
         return bool(state and state.status.manages) or (await self._read_recent()).status.manages
 
+    async def convoy_is(self, at_least: tuple[int, int]) -> bool:
+        """Raises ApiError. Asks again after a no: Convoy may have been updated since."""
+        state = self._state()
+        if state and _version(state.status.version) >= at_least:
+            return True
+        return _version((await self._read()).status.version) >= at_least
+
     def _deploys(self) -> bool:
         state = self._state()
         return state is not None and state.status.deploys
@@ -719,7 +764,7 @@ class ConvoyPlugin(Plugin):
             raise ApiError(f"Convoy cannot deploy to {at.key} from here: {at.problem}.")
         return at
 
-    async def _wait(self, api: Api, job: Job) -> Job:
+    async def wait(self, api: Api, job: Job) -> Job:
         """Until the job is done, whatever that takes: the action has the limit. An answer that
         does not come says nothing about the job, so it only gives up after a while."""
         heard = monotonic()
@@ -776,7 +821,7 @@ class ConvoyPlugin(Plugin):
             sent, job = await send()
         before = sent.earlier and job.finished
         await self._requests.started(sent.key, job.id)
-        job = await self._wait(api, job)
+        job = await self.wait(api, job)
         await self._requests.forget(sent.key)
         result = await self._report(api, job, done)
         notes = []

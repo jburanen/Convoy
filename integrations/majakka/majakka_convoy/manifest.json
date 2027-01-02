@@ -3,7 +3,7 @@
   "short_name": "convoy",
   "long_name": "Convoy",
   "icon": "<path transform=\"scale(.75)\" stroke-width=\"2.4\" d=\"M16 1.5 27 5.5v8.2c0 8.1-4.7 13.9-11 16.8-6.3-2.9-11-8.7-11-16.8V5.5Z\"/><g transform=\"translate(6.75 6.75) scale(.4375)\" stroke-width=\"3.4\"><path d=\"M23 4v6h-6M1 20v-6h6\"/><path d=\"M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15\"/></g>",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Upload, import, install and uninstall hotfixes and upgrades on Check Point management servers and firewalls, through Convoy.",
   "capabilities": [
     "patching"
@@ -158,7 +158,12 @@
       "actions": [
         "said",
         "api_access",
-        "repair_api"
+        "repair_api",
+        "guide_job",
+        "guide_close",
+        "sign_in_said",
+        "sign_in_close",
+        "bootstrap_refused"
       ],
       "admin_only": true,
       "page": "environment"
@@ -256,7 +261,7 @@
     },
     {
       "id": "bootstrap",
-      "title": "Make an account on a server of",
+      "title": "Bootstrap a management server of",
       "actions": [
         "bootstrap"
       ],
@@ -264,7 +269,7 @@
     },
     {
       "id": "primary",
-      "title": "Connect the primary server of",
+      "title": "Connect to the primary server of",
       "actions": [
         "connect_primary"
       ],
@@ -501,8 +506,33 @@
       "description": "Let Convoy accept the SSH key that a rebuilt host has."
     },
     {
+      "short_name": "guide_job",
+      "name": "Show the job of the setup",
+      "description": "Go to the job of the step that is going on."
+    },
+    {
+      "short_name": "guide_close",
+      "name": "Close the steps of the setup",
+      "description": "Nothing else happens."
+    },
+    {
+      "short_name": "sign_in_said",
+      "name": "Show why Convoy could not sign in",
+      "description": "To the hosts that were added."
+    },
+    {
+      "short_name": "sign_in_close",
+      "name": "Close the sign-ins of the setup",
+      "description": "Nothing else happens."
+    },
+    {
+      "short_name": "bootstrap_refused",
+      "name": "Bootstrap credentials on firewalls",
+      "description": "On those that were added and refused the login, through the Management API."
+    },
+    {
       "short_name": "bootstrap_firewall",
-      "name": "Make an account on a firewall",
+      "name": "Bootstrap credentials on a firewall",
       "description": "Let Convoy make the account of its credential set, through the Management API."
     },
     {
@@ -522,12 +552,12 @@
     },
     {
       "short_name": "bootstrap",
-      "name": "Make an account on a management server",
-      "description": "Let Convoy make the account that it will use."
+      "name": "Bootstrap a management server",
+      "description": "Let Convoy make the account that it will use, and store it as a credential set."
     },
     {
       "short_name": "connect_primary",
-      "name": "Connect a primary server",
+      "name": "Connect to a primary server",
       "description": "Let Convoy make an API key on the primary management server."
     },
     {

@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal, cast
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from ..errors import OrchestratorError
 from ..inventory import FIREWALL_ROLES
@@ -28,6 +28,7 @@ from ..services.setup import (
     EnvironmentType,
     EnvironmentView,
     HostChange,
+    NewAccount,
     Secrets,
     SetupHost,
     SetupService,
@@ -129,14 +130,44 @@ class DiscoverFirewallsIn(CallerIn):
 
 class BootstrapServerIn(JobIn):
     """``login_*`` is an account that the server has, used once and not stored.
-    ``account_*`` is the one to make."""
+    ``account_*`` is the one to make. With ``expert_password``, the server's, it is
+    also stored as a credential set, called ``credential_set`` or else like the
+    account. Without ``account_*``, it is the account of that credential set."""
 
     address: Name
     ssh_port: Port = 22
     login_username: Name
     login_password: Secret
-    account_username: Name
-    account_password: Secret
+    account_username: Name | None = None
+    account_password: Secret | None = None
+    expert_password: Secret | None = None
+    credential_set: Name | None = None
+    credential_revision: str | None = None  # of a set to change. None: it is new
+
+    @model_validator(mode="after")
+    def _one_account(self) -> BootstrapServerIn:
+        if (self.account_username is None) != (self.account_password is None):
+            raise ValueError("account_username and account_password go together")
+        if self.account_username is None:
+            if self.credential_set is None:
+                raise ValueError("give account_username and account_password, or credential_set")
+            if self.expert_password is not None or self.credential_revision is not None:
+                raise ValueError("without account_*, the credential_set is only read")
+        elif self.expert_password is None and (self.credential_set or self.credential_revision):
+            raise ValueError("storing the account as a credential set needs expert_password")
+        return self
+
+    def account(self) -> NewAccount | str:
+        if self.account_username is None or self.account_password is None:
+            return self.credential_set or ""
+        expert = _plain(self.expert_password)
+        return NewAccount(
+            self.account_username,
+            self.account_password.get_secret_value(),
+            expert,
+            (self.credential_set or self.account_username) if expert else None,
+            self.credential_revision,
+        )
 
 
 class ConnectPrimaryIn(PutJobIn):
@@ -524,7 +555,8 @@ def build_setup_router(map_error: Callable[[OrchestratorError], HTTPException]) 
     def bootstrap_server(
         environment: str, body: BootstrapServerIn, token: Token, setup: Setup
     ) -> JobOut:
-        """Make the account that Convoy will use on a management server."""
+        """Make the account that Convoy will use on a management server, and store
+        it as a credential set if there is an ``expert_password``."""
         with mapped(map_error):
             return job_out(
                 setup.bootstrap_server(
@@ -533,8 +565,7 @@ def build_setup_router(map_error: Callable[[OrchestratorError], HTTPException]) 
                     ssh_port=body.ssh_port,
                     login_username=body.login_username,
                     login_password=body.login_password.get_secret_value(),
-                    account_username=body.account_username,
-                    account_password=body.account_password.get_secret_value(),
+                    account=body.account(),
                     caller=body.caller(token),
                 )
             )

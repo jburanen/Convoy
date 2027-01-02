@@ -115,6 +115,10 @@ class Requests:
         differs = {k: v for k, v in saved["body"].items() if k != "user"} != body
         return Sent(key, answer, earlier, differs)
 
+    async def pending(self, api: Api, path: str, about: str) -> bool:
+        """Whether the same request went out before, and got no answer."""
+        return await self._store.get(_key(api.url, path, about)) is not None
+
     async def started(self, key: str, job_id: str) -> None:
         if entry := await self._store.get(key):
             await self._store.set(key, entry.value | {"job": job_id})
