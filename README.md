@@ -120,7 +120,7 @@ For [Majakka](https://github.com/jburanen/majakka) there is a ready-made plugin:
 Hotfix and upgrade packages are often 2 GB or larger. nginx rejects request bodies over 1 MB by default (`413 Request Entity Too Large`), so raise that limit in the server/location block that proxies to Convoy:
 
 ```nginx
-client_max_body_size 16g;      # match Convoy's CONVOY_MAX_UPLOAD_BYTES (16 GiB default)
+client_max_body_size 5g;       # match Convoy's CONVOY_MAX_UPLOAD_BYTES (5 GiB default)
 proxy_request_buffering off;   # stream uploads to Convoy instead of spooling them to nginx's disk
 proxy_http_version 1.1;
 client_body_timeout 600s;      # Convoy hashes the package before it responds

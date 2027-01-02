@@ -13,11 +13,13 @@ T = TypeVar("T")
 
 
 class ApiError(RuntimeError):
-    """The message is for the user. ``status`` is 0 if there was no answer."""
+    """The message is for the user. ``status`` is 0 if there was no answer. ``by_convoy``: Convoy
+    itself refused it, and not something in between, such as a proxy."""
 
-    def __init__(self, message: str, status: int = 0) -> None:
+    def __init__(self, message: str, status: int = 0, *, by_convoy: bool = False) -> None:
         super().__init__(message)
         self.status = status
+        self.by_convoy = by_convoy
 
 
 class Status(BaseModel):
@@ -39,6 +41,7 @@ class ConvoyHost(BaseModel):
     kind: str
     version: str | None = None
     jhf: str | None = None
+    agent_build: str | None = None
     cluster: str | None = None
     cluster_role: str | None = None
     checked_at: datetime | None = None
@@ -55,7 +58,13 @@ class ConvoyHost(BaseModel):
 
 class Package(BaseModel):
     filename: str
-    kind: str
+    kind: str  # archive, spark_image, deployment_agent or unknown
+    size: int = 0
+    version: str | None = None
+    take: int | None = None
+    created_at: datetime | None = None
+    kept: bool = False
+    expires_at: datetime | None = None  # when Convoy deletes it, unless it is kept
 
     def suits(self, host: ConvoyHost) -> bool:
         return self.kind == ("spark_image" if host.kind == "spark" else "archive")
@@ -89,6 +98,13 @@ class Install(BaseModel):
     job: Job | None = None
 
 
+class Ticket(BaseModel):
+    """For one upload. ``job``: it was already made, and there is no ticket."""
+
+    ticket: str | None = None
+    job: Job | None = None
+
+
 class Address(NamedTuple):
     host: str
     port: int
@@ -112,7 +128,8 @@ def parse_url(url: str) -> Address:
 
 
 class Api:
-    def __init__(self, http: Any, prefix: str = "") -> None:
+    def __init__(self, http: Any, url: str, prefix: str = "") -> None:
+        self.url = url
         self._http, self._base = http, prefix + "/api/v1"
 
     async def _ask(
@@ -129,7 +146,7 @@ class Api:
             method, self._base + path, params=query or None, json=body, timeout=timeout
         )
         if not r.ok:
-            raise ApiError(_problem(r), r.status)
+            raise _problem(r)
         try:
             return TypeAdapter(type_).validate_json(r.text)
         except ValidationError as exc:
@@ -147,6 +164,9 @@ class Api:
     async def jobs(self, limit: int) -> list[Job]:
         return await self._ask("GET", "/jobs", list[Job], limit=limit)
 
+    async def active_jobs(self) -> list[Job]:
+        return await self._ask("GET", "/jobs", list[Job], limit=200, active="true")
+
     async def job(self, job_id: str) -> Job:
         return await self._ask("GET", f"/jobs/{_part(job_id)}", Job)
 
@@ -157,51 +177,57 @@ class Api:
             for x in lines[-MAX_EVENTS:]
         )
 
-    async def cancel(self, job_id: str) -> Job:
-        return await self._ask("POST", f"/jobs/{_part(job_id)}/cancel", Job)
+    async def cancel(self, job_id: str, user: str | None) -> Job:
+        return await self._ask("POST", f"/jobs/{_part(job_id)}/cancel", Job, _by(user))
 
-    async def refresh(self, host: ConvoyHost) -> ConvoyHost:
-        return await self._ask("POST", f"{_path(host)}/refresh", ConvoyHost, timeout=300)
+    async def refresh(self, host: ConvoyHost, user: str | None) -> ConvoyHost:
+        path = f"{host_path(host)}/refresh"
+        return await self._ask("POST", path, ConvoyHost, _by(user), timeout=300)
 
-    async def import_package(self, host: ConvoyHost, package: str) -> Job:
-        return await self._ask("POST", f"{_path(host)}/import", Job, {"package": package})
-
-    async def install(
-        self,
-        host: ConvoyHost,
-        package: str,
-        *,
-        dry_run: bool,
-        verify_first: bool = True,
-        flight_checks: list[str] | None = None,
+    async def simulate(
+        self, host: ConvoyHost, verb: str, body: dict[str, Any], user: str | None
     ) -> Install:
-        body = {
-            "package": package,
-            "dry_run": dry_run,
-            "verify_first": verify_first,
-            "flight_checks": flight_checks or [],
-        }
-        return await self._ask("POST", f"{_path(host)}/install", Install, body)
+        """A dry run of an install or uninstall."""
+        body = body | {"dry_run": True} | _by(user)
+        return await self._ask("POST", f"{host_path(host)}/{verb}", Install, body)
+
+    async def start(self, path: str, type_: type[T], body: dict[str, Any], timeout: float) -> T:
+        """Only for Requests.send(), which makes sure that it does not start twice."""
+        return await self._ask("POST", path, type_, body, timeout=timeout)
+
+
+def _by(user: str | None) -> dict[str, str]:
+    return {"user": user} if user else {}
 
 
 def _part(text: str) -> str:
     return quote(text, safe="")
 
 
-def _path(host: ConvoyHost) -> str:
+def host_path(host: ConvoyHost) -> str:
     return f"/environments/{_part(host.environment)}/hosts/{_part(host.name)}"
 
 
-def _problem(r: Any) -> str:
-    if r.status == 401:
-        return (
-            "Convoy refused the API token. Check that it was not revoked and has not expired, and "
-            "that Convoy is version 1.9.0 or newer."
-        )
+def package_path(filename: str) -> str:
+    return f"/packages/{_part(filename)}"
+
+
+def upload_path(prefix: str, filename: str) -> str:
+    return f"{prefix}/api/v1/uploads/{_part(filename)}"
+
+
+def _problem(r: Any) -> ApiError:
     try:
         said = r.json().get("detail")
     except (ValueError, AttributeError):
         said = None
-    if isinstance(said, str) and said:
-        return f"Convoy: {said[:1000]}"
-    return f"Convoy answered with an error ({r.status})."
+    if r.status == 401:
+        text = (
+            "Convoy refused the API token. Check that it was not revoked and has not expired, and "
+            "that Convoy is version 1.9.0 or newer."
+        )
+    elif isinstance(said, str) and said:
+        text = f"Convoy: {said[:1000]}"
+    else:
+        text = f"Convoy answered with an error ({r.status})."
+    return ApiError(text, r.status, by_convoy=bool(said))

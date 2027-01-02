@@ -509,6 +509,8 @@ def test_every_route_that_starts_a_job_takes_a_request_id(
 
 
 def test_a_request_id_stands_for_one_request(client: TestClient, checked: dict[str, str]) -> None:
+    # The one after the first job would race with the state that is set below.
+    client.app.state.state_refresh.schedule = lambda *_, **__: None  # type: ignore[attr-defined]
     body = {"package": READY, "dry_run": False, "request_id": "r-1"}
     first = client.post(f"{FW}/install", headers=checked, json=body).json()["job"]
     other = client.post(

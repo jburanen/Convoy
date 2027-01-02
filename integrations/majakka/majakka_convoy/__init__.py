@@ -3,18 +3,29 @@
 Convoy does the work and decides what is safe: which jobs may run together, and whether an install
 may start. This plugin asks its API (api.py), shows what it says (pages.py), and waits for its jobs,
 so that a workflow only goes on once the host is done. It never connects to a Check Point host.
+What starts a job goes through sending.py, so that it never starts twice.
+
+It is a patch provider for the hosts in Majakka that Convoy has too (matching.py). Majakka can
+update many hosts at once, but a package is only installed if someone chose it: see _deploy().
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any
 
-from majakka.core.models import HealthStatus, Host
+from majakka.core.models import (
+    HealthStatus,
+    Host,
+    PatchOptions,
+    PatchResult,
+    PendingUpdate,
+    ToastLevel,
+)
 from majakka.core.plugins import (
     ActionResult,
     ActionSpec,
@@ -23,10 +34,14 @@ from majakka.core.plugins import (
     Capability,
     CertificateError,
     CertificateSource,
+    DataPoint,
+    DirectUpload,
     DrawerContent,
     DrawerSpec,
     FieldType,
     InputField,
+    OSTypeSpec,
+    PageSpec,
     PanelContent,
     PanelSpec,
     Plugin,
@@ -38,13 +53,28 @@ from majakka.core.plugins import (
     Suggest,
     Suggestion,
     Text,
+    UploadProblem,
+    UploadTicket,
     pem,
 )
 from pydantic import ValidationError
 
 from . import pages
-from .api import Api, ApiError, ConvoyHost, Job, parse_url
+from .api import (
+    Api,
+    ApiError,
+    ConvoyHost,
+    Install,
+    Job,
+    Ticket,
+    host_path,
+    package_path,
+    parse_url,
+    upload_path,
+)
+from .matching import NAME, OS_TYPE, match, pairs
 from .pages import CHECK, CHECKS, State
+from .sending import OLD, UPLOAD, Requests, Sent, user_name
 
 _KEY = "state"
 _SETUP = "Enter the address of Convoy and an API token in the settings of this plugin."
@@ -56,15 +86,15 @@ _POLL = 5.0  # seconds between two looks at a job
 # Convoy may restart, or be behind a management server that does: a job goes on meanwhile.
 _PATIENCE = 900.0
 _JOBS_SHOWN = 100
+_LIVE = 3  # seconds between two looks of a page at jobs that run
 
-_HOST = InputField(
-    name="host",
-    label="Host in Convoy",
-    required=True,
-    placeholder="default/fw-01",
-    help="The environment and the name of the host, as in Convoy.",
-    suggest=Suggest.PLUGIN,
-)
+_RECENT = timedelta(seconds=10)  # the refresh runs once for each host, and reads them all
+
+
+def _package(help: str, *, required: bool) -> InputField:
+    return InputField(
+        name="package", label="Package", required=required, help=help, suggest=Suggest.PLUGIN
+    )
 
 
 class ConvoyPlugin(Plugin):
@@ -72,19 +102,44 @@ class ConvoyPlugin(Plugin):
         id="convoy",
         short_name="convoy",
         long_name="Convoy",
-        # A truck.
-        icon='<path d="M2 6h12v10H2zM14 10h4l4 3v3h-8z"/><circle cx="6.5" cy="17.5" r="1.8"/>'
-        '<circle cx="17.5" cy="17.5" r="1.8"/>',
-        version="0.1.0",
-        description="Import and install hotfixes and upgrades on Check Point management servers "
-        "and firewalls, through Convoy.",
+        # Convoy's logo, src/convoy/web/static/favicon.svg, as outlines: icons have no colours.
+        icon='<path transform="scale(.75)" stroke-width="2.4" '
+        'd="M16 1.5 27 5.5v8.2c0 8.1-4.7 13.9-11 16.8-6.3-2.9-11-8.7-11-16.8V5.5Z"/>'
+        '<g transform="translate(6.75 6.75) scale(.4375)" stroke-width="3.4">'
+        '<path d="M23 4v6h-6M1 20v-6h6"/>'
+        '<path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></g>',
+        version="0.3.0",
+        description="Upload, import, install and uninstall hotfixes and upgrades on Check Point "
+        "management servers and firewalls, through Convoy.",
         author="Convoy contributors",
         homepage="https://github.com/jburanen/convoy",
         source_url="https://github.com/jburanen/convoy/tree/main/integrations/majakka/majakka_convoy",
         tier=PluginTier.MODULAR,
-        api_version="9.7",
-        capabilities=[Capability.FIREWALL],
-        refresh=RefreshSpec(action="list"),
+        api_version="9.18",
+        capabilities=[Capability.PATCHING],
+        uses_hosts=True,
+        # On its own: along with the hosts, only those that Majakka signs in to are read.
+        refresh=RefreshSpec(action="list", schedule="*/30 * * * *"),
+        enriches=[DataPoint.UPDATES],
+        os_types=[
+            OSTypeSpec(
+                id=OS_TYPE,
+                label="Check Point",
+                description="A management server or firewall that is set up in Convoy. Majakka "
+                "never signs in to it: Convoy does.",
+                transport="api",
+                fields=[
+                    InputField(
+                        name=NAME,
+                        label="Name in Convoy",
+                        placeholder="default/fw-01",
+                        max_length=300,
+                        help="The environment and the name. Only needed if Convoy has another "
+                        "address for it, or several hosts with the same address.",
+                    )
+                ],
+            )
+        ],
         sidebar=True,
         settings=[
             InputField(
@@ -99,7 +154,17 @@ class ConvoyPlugin(Plugin):
                 type=FieldType.SECRET,
                 max_length=200,
                 help="Made in Convoy with the button API tokens. With the scope Read, this plugin "
-                "only shows things. With Deploy, it can import and install too.",
+                "only shows things. With Deploy, it can change things too.",
+            ),
+            InputField(
+                name="browser",
+                label="Address for browsers",
+                placeholder="https://convoy.example.lan",
+                max_length=300,
+                browser_address=True,
+                help="Only needed to upload packages: they go from the browser straight to Convoy "
+                "at this address, without a path. If you open Majakka over HTTPS, it has to be "
+                "HTTPS too. Convoy needs the address of Majakka as CONVOY_MAJAKKA_URL.",
             ),
             InputField(
                 name="certificate",
@@ -123,61 +188,80 @@ class ConvoyPlugin(Plugin):
         actions=[
             ActionSpec(
                 short_name="list",
-                name="Read the hosts and packages",
-                description="Read what Convoy knows. It contacts no host for this.",
+                name="Read the packages in Convoy",
+                description="Read what Convoy knows about the hosts. It contacts none for this.",
+                uses_hosts=True,
                 workflow=True,
                 reads_only=True,
                 timeout_seconds=120,
             ),
             ActionSpec(
                 short_name="check",
-                name="Check a host again",
-                description="Let Convoy look at the version and the packages of a host now.",
+                name="Check a Check Point host",
+                description="Let Convoy look at the version and the packages of the host now.",
+                uses_hosts=True,
                 workflow=True,
                 reads_only=True,
-                inputs=[_HOST],
                 timeout_seconds=360,
             ),
             ActionSpec(
                 short_name="import",
-                name="Import a package",
-                description="Let Convoy copy one of its packages to a host, ready to install, and "
-                "wait until it is there. Nothing restarts.",
+                name="Import a Check Point package",
+                description="Let Convoy copy one of its packages to the host, ready to install, "
+                "and wait until it is there. Nothing restarts.",
+                uses_hosts=True,
+                workflow=True,
+                inputs=[_package("The name of its file in Convoy.", required=True)],
+                timeout_seconds=6 * 3600,
+            ),
+            ActionSpec(
+                short_name="import_cloud",
+                name="Import a package from Check Point's cloud",
+                description="Let the host get a package from Check Point's cloud, ready to "
+                "install, and wait until it is there. Not for Spark firewalls. Nothing restarts.",
+                uses_hosts=True,
                 workflow=True,
                 inputs=[
-                    _HOST,
                     InputField(
                         name="package",
                         label="Package",
                         required=True,
-                        help="The name of its file in Convoy.",
-                        suggest=Suggest.PLUGIN,
-                    ),
+                        max_length=300,
+                        help="Its name, as Check Point has it.",
+                    )
                 ],
                 timeout_seconds=6 * 3600,
             ),
             ActionSpec(
-                short_name="install",
-                name="Install a package",
-                description="Let Convoy install a package that is ready on one host, and wait "
-                "until it is done. The host may restart. Use a step for each host: the next one "
-                "only starts if this one went well.",
+                short_name="apply",
+                name="Install a Check Point package",
+                description="Let Convoy install a package that is ready on the host, and wait "
+                "until it is done. For a cluster, use a step for each member, the standby one "
+                "first: the next step only starts if this one went well.",
+                uses_hosts=True,
                 workflow=True,
+                patches=True,
                 simulates_with="dry_run",
+                restarts_with="allow_reboot",
                 inputs=[
-                    _HOST,
-                    InputField(
-                        name="package",
-                        label="Package",
-                        required=True,
-                        help="As it is listed as ready, or the file that it was imported from.",
-                        suggest=Suggest.PLUGIN,
+                    _package(
+                        "As it is listed as ready, or the file that it was imported from. "
+                        "If empty, nothing is installed, and the result names the packages that "
+                        "are ready.",
+                        required=False,
                     ),
                     InputField(
                         name="dry_run",
                         label="Only check whether it could be installed",
                         type=FieldType.BOOL,
                         default=True,
+                    ),
+                    InputField(
+                        name="allow_reboot",
+                        label="The host may restart",
+                        type=FieldType.BOOL,
+                        default=False,
+                        help="Nothing is installed without this, as most packages need it.",
                     ),
                     InputField(
                         name="verify_first",
@@ -196,6 +280,63 @@ class ConvoyPlugin(Plugin):
                 ],
                 timeout_seconds=12 * 3600,
             ),
+            # These two only start in a drawer, where someone confirms them: not in workflows.
+            ActionSpec(
+                short_name="uninstall",
+                name="Uninstall a Check Point package",
+                description="Let Convoy uninstall a package from the host, and wait until it is "
+                "done. The host may restart.",
+                uses_hosts=True,
+                simulates_with="dry_run",
+                restarts_with="allow_reboot",
+                inputs=[
+                    InputField(name="package", label="Package", required=True),
+                    InputField(
+                        name="dry_run",
+                        label="Only check whether it could be uninstalled",
+                        type=FieldType.BOOL,
+                        default=True,
+                    ),
+                    InputField(
+                        name="allow_reboot",
+                        label="The host may restart",
+                        type=FieldType.BOOL,
+                        default=False,
+                    ),
+                ],
+                timeout_seconds=12 * 3600,
+            ),
+            ActionSpec(
+                short_name="agent",
+                name="Update the Deployment Agent",
+                description="Let Convoy update CPUSE's Deployment Agent on the host, and wait "
+                "until it is done. The host does not restart.",
+                uses_hosts=True,
+                inputs=[
+                    InputField(
+                        name="package",
+                        label="Package",
+                        help="If empty, the newest from Check Point's cloud.",
+                    )
+                ],
+                timeout_seconds=2 * 3600,
+            ),
+            ActionSpec(
+                short_name="upload",
+                name="Upload packages to Convoy",
+                description="Send packages from the browser straight to Convoy.",
+            ),
+            ActionSpec(
+                short_name="keep",
+                name="Keep a package in Convoy",
+                description="Keep a package until someone deletes it, or let Convoy delete it "
+                "after its usual time.",
+            ),
+            ActionSpec(
+                short_name="delete",
+                name="Delete a package from Convoy",
+                description="Delete a package that is stored in Convoy. Hosts keep theirs.",
+            ),
             ActionSpec(
                 short_name="cancel",
                 name="Cancel a job of Convoy",
@@ -203,8 +344,14 @@ class ConvoyPlugin(Plugin):
             ),
         ],
         drawers=[
-            DrawerSpec(id="import", title="Import on", actions=["import"]),
-            DrawerSpec(id="install", title="Install on", actions=["install"]),
+            DrawerSpec(id="import", title="Import on", actions=["import", "import_cloud"]),
+            DrawerSpec(id="install", title="Install on", actions=["apply"]),
+            DrawerSpec(id="uninstall", title="Uninstall from", actions=["uninstall"]),
+            DrawerSpec(id="agent", title="Update the Deployment Agent on", actions=["agent"]),
+        ],
+        pages=[
+            PageSpec(id="packages", title="Packages in Convoy"),
+            PageSpec(id="job", title="Deployment"),
         ],
         panels=[
             PanelSpec(
@@ -242,6 +389,43 @@ class ConvoyPlugin(Plugin):
                 actions=["list", "check"],
                 kind="table",
             ),
+            PanelSpec(
+                id="upload",
+                title="Upload",
+                description="Send packages from the browser straight to Convoy.",
+                min_width=360,
+                width=12,
+                height=2,
+                fit="height",
+                actions=["upload"],
+                kind="form",
+                page="packages",
+            ),
+            PanelSpec(
+                id="packages",
+                title="Packages",
+                description="The packages that are stored in Convoy, to keep or delete.",
+                min_width=480,
+                width=12,
+                height=7,
+                fit="window",
+                refresh_seconds=30,
+                actions=["keep", "delete"],
+                kind="table",
+                page="packages",
+            ),
+            PanelSpec(
+                id="job",
+                title="Deployment",
+                description="One job of Convoy, with its log.",
+                min_width=480,
+                width=12,
+                height=7,
+                fit="window",
+                refresh_seconds=15,
+                kind="text",
+                page="job",
+            ),
         ],
     )
 
@@ -249,6 +433,8 @@ class ConvoyPlugin(Plugin):
         super().__init__(ctx)
         self._last: State | None = None
         self._error = ""  # why the last read failed
+        self._reading = asyncio.Lock()
+        self._requests = Requests(ctx.store)
 
     # ------------------------------------------------------------------ lifecycle
     async def setup(self) -> None:
@@ -257,9 +443,7 @@ class ConvoyPlugin(Plugin):
                 self._last = State.model_validate(entry.value)
             except ValidationError:  # from another version of the plugin
                 await self.ctx.cache.delete(_KEY)
-
-    def can_refresh(self) -> bool:
-        return self._ready()
+        await self._requests.clean_up()
 
     def _setting(self, name: str) -> str:
         return str(self.ctx.settings().get(name) or "").strip()
@@ -286,21 +470,25 @@ class ConvoyPlugin(Plugin):
         state = self._state()
         if state is None:
             return []
-        if field == "host":
-            kinds = pages.KINDS
-            return [
-                Suggestion(value=h.key, label=kinds.get(h.kind, h.kind))
-                for h in state.hosts
-                if h.problem is None
-            ]
         if field != "package":
             return []
-        names = {p.filename: "In Convoy" for p in state.packages}
-        if action == "install":
-            names = {n: f"Ready on {h.key}"[:200] for h in state.hosts for n in h.ready} | names
+        at = [state.host(key) for key in pairs(hosts, state.hosts)[0]]
+        chosen = [h for h in at if h]
+        if action == "apply":
+            names = {n: f"Ready on {h.key}"[:200] for h in chosen for n in h.ready}
+        else:
+            fit = [p for p in state.packages if not chosen or any(map(p.suits, chosen))]
+            names = {p.filename: "In Convoy" for p in fit}
         return [Suggestion(value=n, label=label) for n, label in names.items()]
 
     # ------------------------------------------------------------------ asking
+    def _user(self) -> str | None:
+        return user_name(self.ctx.current_user())
+
+    def _deploys(self) -> bool:
+        state = self._state()
+        return state is not None and state.status.deploys
+
     @asynccontextmanager
     async def _api(self) -> AsyncIterator[Api]:
         """Raises ApiError, also where the transport raises a ConnectionError."""
@@ -315,7 +503,7 @@ class ConvoyPlugin(Plugin):
         async with self.ctx.transports.open_server_api(
             at.host, port=at.port, headers=headers, certificate=certificate, tls=at.tls
         ) as http:
-            yield Api(http, at.prefix)
+            yield Api(http, self._setting("url"), at.prefix)
 
     async def _read(self) -> State:
         url = self._setting("url")
@@ -335,7 +523,19 @@ class ConvoyPlugin(Plugin):
             await self.ctx.cache.set(_KEY, state.model_dump(mode="json"))
         except ValueError as exc:  # too large: it stays in memory
             self.ctx.logger.warning("convoy.not_cached", error=str(exc))
+        for key, host in pairs(self.ctx.hosts(), hosts)[0].items():
+            at = state.host(key)
+            # Without a look at the host, Convoy does not know: that is not the same as none.
+            known = at is not None and at.checked_at is not None
+            await self.ctx.enrich(host, {DataPoint.UPDATES: len(at.ready)} if known and at else {})
         return state
+
+    async def _read_recent(self) -> State:
+        async with self._reading:
+            state = self._state()
+            if state and not self._error and datetime.now(UTC) - state.read_at < _RECENT:
+                return state
+            return await self._read()
 
     async def _read_again(self) -> None:
         """So that the panels and drawers have what an action changed. What the action did is
@@ -343,12 +543,18 @@ class ConvoyPlugin(Plugin):
         with suppress(ApiError, ConnectionError, ValueError):
             await self._read()
 
-    async def _find(self, api: Api, key: str) -> ConvoyHost:
+    async def _read_soon(self) -> None:
+        """The same while a user waits."""
+        with suppress(TimeoutError):
+            async with asyncio.timeout(5):
+                await self._read_again()
+
+    async def _find(self, api: Api, host: Host) -> ConvoyHost:
         """As Convoy has it now, not as it was last read."""
-        found = next((h for h in await api.hosts() if h.key == key.strip()), None)
-        if found is None:
-            raise ApiError(f"Convoy has no host {key[:200]!r}. Write it as environment/name.")
-        return found
+        at = match(host, await api.hosts())
+        if at.problem:
+            raise ApiError(f"Convoy cannot deploy to {at.key} from here: {at.problem}.")
+        return at
 
     async def _wait(self, api: Api, job: Job) -> Job:
         """Until the job is done, whatever that takes: the action has the limit. An answer that
@@ -368,8 +574,67 @@ class ConvoyPlugin(Plugin):
                     ) from exc
         return job
 
-    async def _follow(self, api: Api, job: Job, done: str) -> ActionResult:
+    async def _run(
+        self,
+        api: Api,
+        at: ConvoyHost,
+        verb: str,
+        body: dict[str, Any],
+        done: str,
+        *,
+        host: Host | None = None,
+        still: Sequence[str] = (),
+    ) -> tuple[ActionResult, Job | Install]:
+        """Start a job on a host, and wait for it. ``host``: it may restart, so ask again whether
+        it may right before. ``still``: the packages that it would take away from a list, as that
+        was before."""
+        type_: Any = Install if verb in ("install", "uninstall") else Job
+        package = str(body.get("package", ""))
+
+        async def send() -> tuple[Sent[Any], Job]:
+            sent: Sent[Any] = await self._requests.send(
+                api,
+                f"{host_path(at)}/{verb}",
+                type_,
+                body,
+                user=self._user(),
+                about=package,
+                allowed=lambda: host is None or self.ctx.may_reboot(host),
+            )
+            job = sent.answer.job if isinstance(sent.answer, Install) else sent.answer
+            if job is None:
+                raise ApiError("Convoy did not start it.")
+            return sent, job
+
+        sent, job = await send()
+        if sent.earlier and job.finished and datetime.now(UTC) - job.created_at > OLD:
+            # Nobody asks for that one any more, and how it ended is known.
+            await self._requests.forget(sent.key)
+            sent, job = await send()
+        before = sent.earlier and job.finished
+        await self._requests.started(sent.key, job.id)
         job = await self._wait(api, job)
+        await self._requests.forget(sent.key)
+        result = await self._report(api, job, done)
+        notes = []
+        if before:
+            notes.append(
+                f"This is how an earlier request for the same ended, from "
+                f"{job.created_at:%Y-%m-%d %H:%M} UTC. Nothing was started now."
+            )
+            if not result.ok or package in still:
+                if result.ok:
+                    notes.append(f"But {at.key} still has {package} as before.")
+                notes.append("To try it again, start it once more.")
+                result = result.model_copy(update={"ok": False})
+        elif sent.earlier:
+            notes.append("An earlier request for the same had already started this job.")
+        if sent.earlier and sent.differs:
+            notes.append("The options of that earlier request were used, and not those of now.")
+        message = " ".join([result.message, *notes])
+        return result.model_copy(update={"message": message}), sent.answer
+
+    async def _report(self, api: Api, job: Job, done: str) -> ActionResult:
         try:
             log = await api.log(job.id)
         except (ApiError, ConnectionError) as exc:
@@ -385,77 +650,170 @@ class ConvoyPlugin(Plugin):
             message = f"{pages.job_name(job)} on {where}: {said}. {job.error or ''}".strip()
         return ActionResult(ok=False, message=message, output=log)
 
+    # ------------------------------------------------------------------ patch provider
+    async def supports(self, host: Host) -> bool:
+        if host.os_type == OS_TYPE:
+            return True  # also without a match, so that the user sees why
+        state = self._state()
+        return state is not None and bool(pairs([host], state.hosts)[0])
+
+    async def check(self, host: Host) -> list[PendingUpdate]:
+        at = await self._check(host)
+        version = " ".join(filter(None, (at.version, at.jhf))) or None
+        return [
+            PendingUpdate(package=name, current_version=version, requires_reboot=True)
+            for name in at.ready
+        ]
+
+    async def apply(self, host: Host, options: PatchOptions) -> PatchResult:
+        """For updates of many hosts too, where nobody looked at this one."""
+        if options.security_only:
+            return PatchResult(
+                host_id=host.id,
+                success=True,
+                output="Convoy does not know which packages are security updates, so none was "
+                "installed.",
+            )
+        if options.packages and len(options.packages) != 1:
+            error = "Choose one package: Convoy installs them one at a time."
+            return PatchResult(host_id=host.id, success=False, error=error)
+        try:
+            result, package = await self._deploy(
+                host,
+                options.packages[0] if options.packages else "",
+                dry_run=options.dry_run,
+                allow_reboot=options.allow_reboot,
+            )
+        except (ApiError, ConnectionError, ValueError) as exc:
+            return PatchResult(host_id=host.id, success=False, error=str(exc))
+        installed = result.ok and bool(package) and not options.dry_run
+        return PatchResult(
+            host_id=host.id,
+            success=result.ok,
+            applied=[PendingUpdate(package=package)] if installed else [],
+            output="\n".join(filter(None, (result.message, result.output))),
+            error=None if result.ok else result.message,
+        )
+
     # ------------------------------------------------------------------ actions
     async def run_action(
         self, action: str, host: Host | None, inputs: dict[str, Any]
     ) -> ActionResult:
+        assert host is not None  # all actions that run as a job use hosts
         try:
             if action == "list":
-                state = await self._read()
-                return ActionResult(
-                    message=f"{len(state.hosts)} hosts, {len(state.packages)} packages."
+                at = match(host, (await self._read_recent()).hosts)
+                return ActionResult(message=_about(at))
+            if action == "check":
+                return ActionResult(message=_about(await self._check(host)))
+            package = str(inputs.get("package") or "").strip()
+            if action in ("import", "import_cloud"):
+                if not package:
+                    raise ApiError("Choose a package.")
+                verb = "import" if action == "import" else "import-cloud"
+                async with self._api() as api:
+                    at = await self._find(api, host)
+                    done = f"{package} is ready on {at.key}."
+                    return (await self._run(api, at, verb, {"package": package}, done))[0]
+            if action == "agent":
+                verb = "agent-upgrade" if package else "agent-cloud-update"
+                async with self._api() as api:
+                    at = await self._find(api, host)
+                    done = f"The Deployment Agent on {at.key} is updated."
+                    body = {"package": package} if package else {}
+                    return (await self._run(api, at, verb, body, done))[0]
+            if action == "uninstall":
+                if not package:
+                    raise ApiError("Choose a package.")
+                result, _ = await self._deploy(
+                    host,
+                    package,
+                    dry_run=inputs.get("dry_run") is not False,
+                    allow_reboot=inputs.get("allow_reboot") is True,
+                    uninstall=True,
                 )
-            async with self._api() as api:
-                at = await self._find(api, str(inputs["host"]))
-                if action == "check":
-                    at = await api.refresh(at)
-                    await self._read_again()
-                    ready = ", ".join(at.ready) or "nothing"
-                    about = " ".join(filter(None, (at.version, at.jhf))) or "version not known"
-                    return ActionResult(message=f"{at.key}: {about}. Ready to install: {ready}.")
-                if action == "import":
-                    package = str(inputs["package"])
-                    job = await self._start(api.import_package(at, package))
-                    return await self._follow(api, job, f"{package} is ready on {at.key}.")
-                if action == "install":
-                    return await self._install(api, at, inputs)
+                return result
+            if action == "apply":
+                text = str(inputs.get("flight_checks") or "")
+                result, _ = await self._deploy(
+                    host,
+                    package,
+                    # Only a clear no is a no: without an answer, nothing is installed.
+                    dry_run=inputs.get("dry_run") is not False,
+                    allow_reboot=inputs.get("allow_reboot") is True,
+                    verify_first=inputs.get("verify_first") is not False,
+                    checks=[c for x in text.split(",") if (c := x.strip())],
+                )
+                return result
         except (ApiError, ConnectionError, ValueError) as exc:
             return ActionResult(ok=False, message=str(exc))
         raise ValueError(f"Unknown action: {action}")
 
-    async def _install(self, api: Api, at: ConvoyHost, inputs: dict[str, Any]) -> ActionResult:
-        package = str(inputs["package"])
-        # Only a clear no is a no: without an answer, nothing is installed.
-        dry_run = inputs.get("dry_run") is not False
-        checks = [c for x in str(inputs.get("flight_checks") or "").split(",") if (c := x.strip())]
-        if unknown := [c for c in checks if c not in at.flight_checks]:
-            has = ", ".join(at.flight_checks) or "none"
-            raise ApiError(f"{at.key} cannot compare {', '.join(unknown)}. It has: {has}.")
-        verify = inputs.get("verify_first") is not False
-        asked = api.install(at, package, dry_run=dry_run, verify_first=verify, flight_checks=checks)
-        if dry_run:
-            found = await asked
-            output = "\n".join([*found.blockers, *(f"Note: {w}" for w in found.warnings)])
-            if not found.ok:
-                message = f"{package} cannot be installed on {at.key}: {found.blockers[0]}"
-                return ActionResult(ok=False, message=message, output=output)
-            message = f"{found.package} can be installed on {at.key}. Nothing was changed."
-            return ActionResult(message=message, output=output, changed=False)
-        found = await self._start(asked)
-        if found.job is None:
-            raise ApiError("Convoy did not start the installation.")
-        result = await self._follow(api, found.job, f"{found.package} is installed on {at.key}.")
-        notes = [f"Note: {w}" for w in found.warnings]
-        return result.model_copy(update={"output": "\n".join([*notes, result.output]).strip()})
+    async def _check(self, host: Host) -> ConvoyHost:
+        async with self._api() as api:
+            at = await api.refresh(await self._find(api, host), self._user())
+        await self._read_again()
+        return at
 
-    async def _start(self, request: Any) -> Any:
-        """Never sent again: without an answer, Convoy may have started it all the same."""
-        try:
-            return await request
-        except CertificateError:
-            raise  # before anything was sent
-        except ConnectionError as exc:
-            raise ApiError(
-                f"{exc} Convoy may have started the job all the same: look there before you try "
-                "again."
-            ) from exc
+    async def _deploy(
+        self,
+        host: Host,
+        package: str,
+        *,
+        dry_run: bool,
+        allow_reboot: bool,
+        verify_first: bool = True,
+        checks: Sequence[str] = (),
+        uninstall: bool = False,
+    ) -> tuple[ActionResult, str]:
+        """Also returns the package. Without one, nobody chose it, so nothing is installed, also if
+        only one is ready: that could be a major upgrade. Raises ApiError."""
+        verb, done = ("uninstall", "uninstalled") if uninstall else ("install", "installed")
+        async with self._api() as api:
+            at = await self._find(api, host)
+            if not package:
+                return _nothing_chosen(at, dry_run), ""
+            if unknown := [c for c in checks if c not in at.flight_checks]:
+                has = ", ".join(at.flight_checks) or "none"
+                raise ApiError(f"{at.key} cannot compare {', '.join(unknown)}. It has: {has}.")
+            body: dict[str, Any] = {"package": package}
+            if not uninstall:
+                body |= {"verify_first": verify_first, "flight_checks": list(checks)}
+            if dry_run:
+                found = await api.simulate(at, verb, body, self._user())
+                return _simulated(at, package, found, done), package
+            if not allow_reboot:
+                raise ApiError(
+                    f"{package} was not {done} on {at.key}: that may restart the host, which was "
+                    "not allowed."
+                )
+            if not self.ctx.may_reboot(host):
+                raise ApiError(f"{package} was not {done}: {host.name} may not restart now.")
+            result, answer = await self._run(
+                api,
+                at,
+                verb,
+                body | {"dry_run": False},
+                f"{package} is {done} on {at.key}.",
+                host=host,
+                still=at.installed if uninstall else at.ready,
+            )
+        assert isinstance(answer, Install)  # as _run() asked for
+        notes = [f"Note: {w}" for w in answer.warnings]
+        output = "\n".join([*notes, result.output]).strip()
+        return result.model_copy(update={"output": output}), answer.package or package
 
     # ------------------------------------------------------------------ panels
     async def panel(self, panel_id: str) -> PanelContent:
         if not self._ready():
             return PanelContent(blocks=[Text(text=_SETUP)])
         if panel_id == "jobs":
-            return await self._jobs_panel()
+            return await self._live(self._jobs_panel)
+        if panel_id == "packages":
+            return await self._live(self._packages_panel)
+        if panel_id == "upload":
+            form = pages.upload_form(self._setting("browser"), self._deploys())
+            return PanelContent(blocks=[form])
         state = self._state()
         again = Button(
             action="list",
@@ -472,96 +830,292 @@ class ConvoyPlugin(Plugin):
                 blocks=[*problem, *pages.overview(state)],
                 title_hint=f"Convoy {state.status.version}"[:80],
             )
-        return PanelContent(blocks=[pages.hosts_table(state, again)])
+        known, missing = pairs(self.ctx.hosts(), state.hosts)
+        return PanelContent(blocks=[*pages.hosts(state, known, missing, again)])
 
-    async def _jobs_panel(self) -> PanelContent:
-        """Asks Convoy, as jobs change all the time. That reads its database, and no host."""
+    async def panel_view(self, panel_id: str, view: dict[str, str]) -> PanelContent:
+        if panel_id == "job" and self._ready():
+            return await self._live(lambda api: self._job_panel(api, view.get("id", "")))
+        return await self.panel(panel_id)
+
+    async def _live(self, show: Callable[[Api], Awaitable[PanelContent]]) -> PanelContent:
+        """Asks Convoy, for what changes all the time. That reads its database, and no host."""
         try:
             async with asyncio.timeout(8), self._api() as api:
-                jobs = await api.jobs(_JOBS_SHOWN)
+                return await show(api)
         except (ApiError, ConnectionError, TimeoutError, ValueError) as exc:
             text = str(exc) or "Convoy did not answer in time."
             return PanelContent(blocks=[Text(text=text, status=HealthStatus.WARNING)])
-        state = self._state()
+
+    async def _jobs_panel(self, api: Api) -> PanelContent:
+        """Those of Convoy itself, whoever started them: after a restart of Majakka, its own job
+        has failed, while that of Convoy goes on."""
+        latest, active = await asyncio.gather(api.jobs(_JOBS_SHOWN), api.active_jobs())
+        jobs = {j.id: j for j in [*active, *latest]}  # a long one can be older than the latest
+        ordered = sorted(jobs.values(), key=lambda j: j.created_at, reverse=True)
         return PanelContent(
-            blocks=[pages.jobs_table(jobs, state is not None and state.status.deploys)]
+            blocks=[pages.jobs_table(ordered, self._deploys())],
+            reload_seconds=None if all(j.finished for j in ordered) else _LIVE,
         )
+
+    async def _job_panel(self, api: Api, job_id: str) -> PanelContent:
+        if not job_id:
+            raise ValueError("Choose a deployment in the list.")
+        job = await api.job(job_id)
+        return PanelContent(
+            title=pages.job_name(job),
+            blocks=[*pages.job_blocks(job, await api.log(job.id))],
+            reload_seconds=None if job.finished else _LIVE,
+        )
+
+    async def _packages_panel(self, api: Api) -> PanelContent:
+        return PanelContent(blocks=[pages.packages_table(await api.packages(), self._deploys())])
 
     async def panel_action(
         self, panel_id: str, action: str, params: dict[str, str]
     ) -> ActionResult:
         try:
             if action == "list":
-                job = await self.ctx.start_job("list")
-                return ActionResult(message="Reading Convoy…", job_id=job)
+                # Without a job, as those need a host in Majakka: there may be none yet.
+                state = await self._read()
+                return ActionResult(message=f"Convoy has {len(state.hosts)} hosts.")
             if action == "check":
-                host = self._known(params)
-                job = await self.ctx.start_job("check", inputs={"host": host.key})
+                host, mine = self._known(params)
+                job = await self.ctx.start_job("check", [mine])
                 return ActionResult(message=f"Checking {host.name}…", job_id=job)
             if action == "cancel":
                 async with self._api() as api:
-                    await api.cancel(params.get("job", ""))
+                    await api.cancel(params.get("job", ""), self._user())
                 return ActionResult(message="Convoy stops the job at its next safe point.")
+            if action in ("keep", "delete"):
+                return await self._change_package(action, params)
+            if action == "upload":  # without a file: those go to upload_ticket()
+                return ActionResult(ok=False, message="Choose a file first.")
         except (ApiError, ConnectionError, ValueError) as exc:
             return ActionResult(ok=False, message=str(exc))
         raise ValueError(f"Unknown action: {action}")
 
-    def _known(self, view: dict[str, str]) -> ConvoyHost:
+    async def _change_package(self, action: str, params: Mapping[str, str]) -> ActionResult:
+        name, keep = params.get("package", ""), params.get("keep") == "true"
+        if not name:
+            raise ValueError("Choose a package.")
+        body = {"keep": keep} if action == "keep" else {}
+        path = f"{package_path(name)}/{action}"
+        async with self._api() as api:
+            for _ in range(2):
+                sent = await self._requests.send(
+                    api, path, Job, body, user=self._user(), about=str(body), quick=True
+                )
+                await self._requests.forget(sent.key)  # these jobs are done at once
+                if not sent.earlier:
+                    break
+                # That job may be from long ago, and someone may have changed the package since.
+                # How it ended is known now, so this is a new request.
+        job = sent.answer
+        if job.status != "succeeded":
+            return ActionResult(ok=False, message=f"{pages.job_name(job)}: {job.error or 'failed'}")
+        await self._read_soon()
+        if action == "delete":
+            return ActionResult(message=f"Deleted {name} from Convoy.")
+        kept = "keeps" if keep else "deletes"
+        when = "until someone deletes it" if keep else "after its usual time"
+        return ActionResult(message=f"Convoy {kept} {name} {when}.")
+
+    # ------------------------------------------------------------------ uploads
+    async def _upload(self, api: Api, upload: DirectUpload) -> Ticket:
+        """A ticket, or the job if Convoy has the file. With the same id for both, so this also
+        finds out which one it is."""
+        sent = await self._requests.send(
+            api,
+            "/uploads",
+            Ticket,
+            {"filename": upload.name, "size": upload.size},
+            user=self._user(),
+            about=upload.name,
+            key=UPLOAD + upload.id,
+            quick=True,
+        )
+        return sent.answer
+
+    async def upload_ticket(self, upload: DirectUpload) -> UploadTicket:
+        if (upload.place, upload.action) != ("upload", "upload"):
+            raise ValueError("Packages are uploaded on the page with the packages.")
+        if not (browser := self._setting("browser")):
+            raise ValueError(pages.NO_BROWSER)
+        try:
+            async with self._api() as api:
+                made = await self._upload(api, upload)
+            prefix = parse_url(self._setting("url")).prefix
+        except ApiError as exc:
+            raise ValueError(str(exc)) from exc
+        if not made.ticket:
+            raise ValueError("Convoy gave no ticket for the upload. Try again.")
+        address = browser.rstrip("/") + upload_path(prefix, upload.name)
+        return UploadTicket(address=address, ticket=f"Bearer {made.ticket}")
+
+    async def upload_done(self, upload: DirectUpload) -> ActionResult:
+        """Convoy takes the file first, and only then looks whether it can store it, so its answer
+        to the browser does not say that it did."""
+        try:
+            async with self._api() as api:
+                job = (await self._upload(api, upload)).job
+        except (ApiError, ConnectionError, ValueError) as exc:
+            message = f"Whether Convoy stored {upload.name} is not known. {exc}"
+            return ActionResult(ok=False, message=message)
+        await self._requests.forget(UPLOAD + upload.id)
+        if job is None:
+            return ActionResult(ok=False, message=f"{upload.name} did not arrive in Convoy.")
+        if job.status != "succeeded":
+            why = job.error or job.status.replace("_", " ")
+            return ActionResult(ok=False, message=f"Convoy did not store {upload.name}: {why}")
+        await self._read_soon()
+        return ActionResult(message=f"Uploaded {upload.name} to Convoy.")
+
+    async def upload_failed(self, upload: DirectUpload, problem: UploadProblem) -> None:
+        """Convoy removes what it has of the file. But if only its answer was lost, it has it."""
+        if problem in (UploadProblem.REFUSED, UploadProblem.UNREACHABLE):
+            with suppress(ApiError, ConnectionError, ValueError):
+                async with self._api() as api:
+                    job = (await self._upload(api, upload)).job
+                if job and job.status == "succeeded":
+                    self.ctx.toast(
+                        f"Convoy did store {upload.name}: only its answer was lost.",
+                        level=ToastLevel.SUCCESS,
+                    )
+        await self._requests.forget(UPLOAD + upload.id)
+
+    def _known(self, view: dict[str, str]) -> tuple[ConvoyHost, Host]:
         state = self._state()
         host = state.host(view.get("host", "")) if state else None
-        if host is None:
+        if state is None or host is None:
             raise ValueError("Convoy has no such host. Read it again.")
-        return host
+        mine = pairs(self.ctx.hosts(), state.hosts)[0].get(host.key)
+        if mine is None:
+            raise ValueError(f"{host.key} is not a host in Majakka that this plugin uses.")
+        return host, mine
 
     # ------------------------------------------------------------------ drawers
     async def drawer_view(self, drawer_id: str, view: dict[str, str]) -> DrawerContent:
-        host, state = self._known(view), self._state()
+        (host, _), state = self._known(view), self._state()
         assert state is not None  # _known() found the host in it
         if drawer_id == "import":
             return pages.import_drawer(state, host)
+        if drawer_id == "uninstall":
+            return pages.uninstall_drawer(host)
+        if drawer_id == "agent":
+            return pages.agent_drawer(state, host)
         return pages.install_drawer(host)
 
     async def drawer_action(
         self, drawer_id: str, action: str, params: dict[str, str]
     ) -> ActionResult:
         try:
-            host, package = self._known(params), params.get("package", "")
+            (host, mine), package = self._known(params), params.get("package", "")
             if action == "import":
-                job = await self.ctx.start_job(
-                    "import", inputs={"host": host.key, "package": package}
-                )
+                job = await self.ctx.start_job("import", [mine], {"package": package})
                 return ActionResult(message=f"Importing {package} on {host.name}…", job_id=job)
-            if action == "install":
-                return await self._ask_or_install(host, package, params)
+            if action == "import_cloud":
+                package = params.get("cloud_package", "").strip()
+                if not package:
+                    errors = {"cloud_package": "Enter the name of the package."}
+                    return ActionResult(ok=False, message="", errors=errors)
+                job = await self.ctx.start_job("import_cloud", [mine], {"package": package})
+                return ActionResult(message=f"Importing {package} on {host.name}…", job_id=job)
+            if action == "agent":
+                package = pages.agent_package(params.get("source", ""))
+                job = await self.ctx.start_job(
+                    "agent", [mine], {"package": package} if package else {}
+                )
+                message = f"Updating the Deployment Agent on {host.name}…"
+                return ActionResult(message=message, job_id=job)
+            if action == "uninstall":
+                if params.get("host_name", "").strip() != host.name:
+                    errors = {"host_name": f"Enter {host.name}, the name of the host."}
+                    return ActionResult(ok=False, message="", errors=errors)
+                return await self._ask_or_uninstall(host, mine, package, params)
+            if action == "apply":
+                return await self._ask_or_install(host, mine, package, params)
         except (ApiError, ConnectionError, ValueError) as exc:
             return ActionResult(ok=False, message=str(exc))
         raise ValueError(f"Unknown action: {action}")
 
     async def _ask_or_install(
-        self, host: ConvoyHost, package: str, params: dict[str, str]
+        self, host: ConvoyHost, mine: Host, package: str, params: dict[str, str]
     ) -> ActionResult:
         checks = [c for c in host.flight_checks if params.get(CHECK + c) == "true"]
+        if not package:
+            raise ValueError("Choose a package.")
         if params.get("confirmed") != "true":
-            async with self._api() as api:
-                found = await api.install(host, package, dry_run=True, flight_checks=checks)
-            if not found.ok:
-                return ActionResult(ok=False, message=" ".join(found.blockers))
-            question = Question(
-                text=f"Install {found.package} on {host.key} now? The host may restart.",
-                note=" ".join(f"{w[:1].upper()}{w[1:]}." for w in found.warnings),
-            )
-            return ActionResult(message="", ask=question)
+            body = {"package": package, "flight_checks": checks}
+            return await self._ask(host, "install", body)
         job = await self.ctx.start_job(
-            "install",
-            inputs={
-                "host": host.key,
+            "apply",
+            [mine],
+            {
                 "package": package,
                 "dry_run": False,
+                "allow_reboot": True,  # as the question said
                 "verify_first": params.get("verify_first") != "false",
                 "flight_checks": ", ".join(checks),
             },
         )
         return ActionResult(message=f"Installing {package} on {host.name}…", job_id=job)
+
+    async def _ask_or_uninstall(
+        self, host: ConvoyHost, mine: Host, package: str, params: dict[str, str]
+    ) -> ActionResult:
+        if not package:
+            raise ValueError("Choose a package.")
+        if params.get("confirmed") != "true":
+            return await self._ask(host, "uninstall", {"package": package})
+        job = await self.ctx.start_job(
+            "uninstall", [mine], {"package": package, "dry_run": False, "allow_reboot": True}
+        )
+        return ActionResult(message=f"Uninstalling {package} from {host.name}…", job_id=job)
+
+    async def _ask(self, host: ConvoyHost, verb: str, body: dict[str, Any]) -> ActionResult:
+        """What Convoy has to say about it, before anything that may restart the host."""
+        async with self._api() as api:
+            found = await api.simulate(host, verb, body, self._user())
+        if not found.ok:
+            return ActionResult(ok=False, message=" ".join(map(_sentence, found.blockers)))
+        what = f"{verb.capitalize()} {found.package or body['package']}"
+        where = f"{'from' if verb == 'uninstall' else 'on'} {host.key}"
+        question = Question(
+            text=f"{what} {where} now? The host may restart.",
+            note=" ".join(map(_sentence, found.warnings)),
+        )
+        return ActionResult(message="", ask=question)
+
+
+def _nothing_chosen(at: ConvoyHost, dry_run: bool) -> ActionResult:
+    if not at.ready:
+        message = f"No package is ready to install on {at.key}."
+        return ActionResult(message=message, changed=False)
+    return ActionResult(
+        ok=dry_run,  # otherwise it would look as if the host were up to date
+        message=f"Nothing was installed on {at.key}, as no package was chosen. Ready to install: "
+        f"{', '.join(at.ready)}.",
+        changed=False,
+    )
+
+
+def _sentence(text: str) -> str:
+    return f"{text[:1].upper()}{text[1:].rstrip('.')}."
+
+
+def _about(at: ConvoyHost) -> str:
+    version = " ".join(filter(None, (at.version, at.jhf))) or "version not known"
+    return f"{at.key}: {version}. Ready to install: {', '.join(at.ready) or 'nothing'}."
+
+
+def _simulated(at: ConvoyHost, package: str, found: Install, done: str) -> ActionResult:
+    output = "\n".join([*found.blockers, *(f"Note: {w}" for w in found.warnings)])
+    if not found.ok:
+        message = f"{package} cannot be {done} on {at.key}: {' '.join(found.blockers[:1])}"
+        return ActionResult(ok=False, message=message, output=output)
+    message = f"{found.package or package} can be {done} on {at.key}. Nothing was changed."
+    return ActionResult(message=message, output=output, changed=False)
 
 
 PLUGIN = ConvoyPlugin
