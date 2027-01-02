@@ -9,6 +9,24 @@ Known issues and planned work live under Roadmap / Punch List in
 [README.md](README.md); a fix that closes an item there moves it into this file
 in the same commit as the fix and the version bump.
 
+## v1.9.0
+
+**API for automation.** `/api/v1` lists hosts, packages and jobs, and can
+refresh a host, import a package, install it, and cancel a job. An install is a
+dry run unless the request says `"dry_run": false`. It is refused when the host
+is busy, the package isn't ready, or a cluster peer is down, and it warns about
+things like an active member or an old host state. CDT, uninstalls and Deployment
+Agent updates are not part of it.
+
+**API tokens.** The new **API tokens** button creates and revokes them. A token
+has the scope Read or Deploy, an optional expiry, and works only on `/api/v1`.
+It is shown once and stored as a hash. Jobs it starts are recorded as
+`api:<token name>`. Sign-in must be on to create one.
+
+**Majakka plugin.** `integrations/majakka` has a plugin for
+[Majakka](https://github.com/jburanen/majakka) that imports and installs
+through the API, from a panel or in a workflow.
+
 ## v1.7.3
 
 **Fixed: odd Spark upgrade output could hang its job.** The pattern that tidies

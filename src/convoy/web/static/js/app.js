@@ -443,6 +443,7 @@ async function initAuth() {
   } catch { /* header label is best-effort */ }
   document.getElementById("session-row").classList.remove("hidden");
   document.getElementById("logout-btn").addEventListener("click", logout);
+  document.getElementById("api-tokens-btn").addEventListener("click", openApiTokensModal);
 
   // Any of these gestures counts as activity and restarts the idle countdown.
   for (const evName of ["mousemove", "keydown", "click", "scroll", "touchstart"]) {
@@ -493,6 +494,81 @@ document.getElementById("user-settings-form").addEventListener("submit", async (
 document.getElementById("user-settings-cancel").addEventListener("click", closeUserSettingsModal);
 document.getElementById("user-settings-close").addEventListener("click", closeUserSettingsModal);
 onBackdropClick("user-settings-modal", () => closeUserSettingsModal()); // backdrop click cancels
+
+// API tokens modal: create and revoke tokens for the automation API (/api/v1).
+async function openApiTokensModal() {
+  document.getElementById("api-tokens-modal").classList.remove("hidden");
+  document.getElementById("api-token-name").focus();
+  try { await renderApiTokens(); } catch (e) { apiTokensError(e.message); }
+}
+
+function closeApiTokensModal() {
+  document.getElementById("api-tokens-modal").classList.add("hidden");
+  document.getElementById("api-token-form").reset();
+  document.getElementById("api-token-value").value = ""; // the token leaves the DOM
+  document.getElementById("api-token-new").classList.add("hidden");
+  apiTokensError("");
+}
+
+function apiTokensError(message) {
+  const box = document.getElementById("api-tokens-error");
+  box.textContent = message;
+  box.classList.toggle("hidden", !message);
+}
+
+async function renderApiTokens() {
+  const tokens = await api("/api/tokens");
+  document.querySelector("#api-tokens-table tbody").replaceChildren(...tokens.map((t) => {
+    const row = el("tpl-api-token-row");
+    const expired = t.expires_at && new Date(t.expires_at) <= new Date();
+    row.querySelector(".tok-name").textContent = t.name;
+    row.querySelector(".tok-scope").textContent = t.scope;
+    row.querySelector(".tok-created").textContent = `${fmtDate(t.created_at)} by ${t.created_by}`;
+    row.querySelector(".tok-expires").textContent =
+      !t.expires_at ? "never" : expired ? "expired" : fmtDate(t.expires_at);
+    row.querySelector(".tok-used").textContent = t.last_used_at ? fmtTime(t.last_used_at) : "never";
+    row.querySelector(".tok-revoke").addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "Revoke API token",
+        subject: t.name,
+        message: "Whatever uses this token loses access at once. Jobs it already started keep running.",
+        confirmLabel: "Revoke",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api(`/api/tokens/${encodeURIComponent(t.id)}`, { method: "DELETE" });
+        await renderApiTokens();
+      } catch (e) { apiTokensError(e.message); }
+    });
+    return row;
+  }));
+}
+
+document.getElementById("api-token-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  apiTokensError("");
+  const days = document.getElementById("api-token-expires").value;
+  try {
+    const made = await api("/api/tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: document.getElementById("api-token-name").value,
+        scope: document.getElementById("api-token-scope").value,
+        expires_days: days ? Number(days) : null,
+      }),
+    });
+    ev.target.reset();
+    const value = document.getElementById("api-token-value");
+    value.value = made.token;
+    document.getElementById("api-token-new").classList.remove("hidden");
+    value.select();
+    await renderApiTokens();
+  } catch (e) { apiTokensError(e.message); }
+});
+document.getElementById("api-tokens-close").addEventListener("click", closeApiTokensModal);
+onBackdropClick("api-tokens-modal", closeApiTokensModal);
 
 /* ---------- 1a. environments ---------- */
 
@@ -1165,6 +1241,7 @@ document.addEventListener("keydown", (ev) => {
   closeSparkMajorVersionModal(false);
   closeAgentUpdateModal(null);
   closePingBlockedModal();
+  closeApiTokensModal();
 });
 
 document.getElementById("env-add-form").addEventListener("submit", async (ev) => {
